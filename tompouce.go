@@ -67,6 +67,11 @@ type OCR struct {
 	// language, a model the caller trained. Options.Fallbacks
 	// overrides this per read.
 	Fallbacks map[string]Fallback
+	// Profile is a reference-sheet profile (Learn) to read with:
+	// few-shot template matching for a script with no model.
+	// When set, Read uses it instead of the nonsense baseline;
+	// Options.Profile overrides it per read.
+	Profile *Profile
 
 	mu sync.Mutex
 }
@@ -93,6 +98,14 @@ type Info struct {
 // Info is this reader's engine and model description.
 func (o *OCR) Info() Info {
 	info := Info{Name: "tompouce", Version: Version, Language: o.language()}
+	if o.Profile != nil {
+		// A reference profile's charset is real, learned from
+		// the sheets; report it.
+		info.Charset = o.Profile.Charset
+		if o.Language == "" && o.Profile.Language != "" {
+			info.Language = o.Profile.Language
+		}
+	}
 	if o.TrainingData != nil {
 		sum := sha256.Sum256(o.TrainingData)
 		info.ModelHash = hex.EncodeToString(sum[:])
@@ -209,6 +222,9 @@ type Options struct {
 	// only, overriding OCR.Fallbacks, the built-in table and
 	// heuristics: BCP 47 tag (lower-case) to plan.
 	Fallbacks map[string]Fallback
+	// Profile is a reference-sheet profile for this read only,
+	// overriding OCR.Profile.
+	Profile *Profile
 }
 
 func (opts *Options) validate(bounds image.Rectangle) error {
@@ -230,6 +246,13 @@ func (opts *Options) validate(bounds image.Rectangle) error {
 		return fmt.Errorf("%w: %q", ErrUnknownVariable, k)
 	}
 	return nil
+}
+
+func (opts *Options) profile(o *OCR) *Profile {
+	if opts != nil && opts.Profile != nil {
+		return opts.Profile
+	}
+	return o.Profile
 }
 
 func (opts *Options) dpi() float64 {
@@ -294,6 +317,12 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	if opts != nil && !opts.Region.Empty() {
 		area = opts.Region
 	}
+	if p := opts.profile(o); p != nil {
+		opts.progress(StageLayout)
+		page := o.readProfile(img, opts, p, area)
+		opts.progress(StageRecognise)
+		return page, nil
+	}
 	box, ink := inkBoxIn(img, area)
 	opts.progress(StageLayout)
 	if !ink {
@@ -325,7 +354,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			warnings = append(warnings, "no "+l+" model: best-effort fallback is "+
 				strings.Join(f.Models, ", ")+" ("+f.Note+")")
 		} else {
-			warnings = append(warnings, "no "+l+" model and no fallback known: best effort has no reader for it")
+			warnings = append(warnings, "no "+l+" model and no fallback reader: provide a reference sheet (Learn) for best-effort template matching")
 		}
 	}
 	page := &Page{

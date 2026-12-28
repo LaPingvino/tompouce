@@ -258,9 +258,9 @@ var fallbacks = func() map[string]Fallback {
 		{"lad", "Hebrew", []string{"heb", "script/Hebrew"}, "",
 			"Ladino: Hebrew letters (Latin Ladino reads as spa)"},
 		{"cop", "Greek", []string{"script/Greek"}, "",
-			"Coptic: no script model; Greek is the closest letterforms, several letters will miss"},
+			"Coptic: no script model; Greek is the closest letterforms, several letters will miss — or provide a reference sheet (Learn)"},
 		{"mn-mong", "Mongolian", []string{}, "",
-			"Traditional Mongolian: no script model exists; vertical text, honest not-ok until traced"},
+			"Traditional Mongolian: no script model exists; vertical text — provide a reference sheet (Learn) for best-effort template matching"},
 	}
 	m := make(map[string]Fallback, len(table))
 	for _, f := range table {
@@ -365,7 +365,7 @@ func HeuristicFallback(tag string) (Fallback, bool) {
 				}
 			}
 		} else {
-			f.Note = "heuristic: " + script + " script has no script model; no reader known"
+			f.Note = "heuristic: " + script + " script has no script model; provide a reference sheet (Learn) for best-effort template matching"
 		}
 		return f, true
 	}

@@ -161,12 +161,47 @@ designed-for, not built). A future engine warns "music region
 located, not read by tompouce" instead of silently dropping it;
 the baseline classifies nothing and fakes no music detection.
 
+**Reference sheets: teach it a script.** The bottom rung of the
+ladder, for scripts with no language model and no script model —
+traditional Mongolian (`mn-Mong`), Coptic, a local or house
+script. The user provides sheets; tompouce learns glyph templates
+from them and identifies glyphs on the fly:
+
+- `Reference{Kind: ReferenceChart, Image, Charset}` — an alphabet
+  sheet, glyphs in reading order, `Charset` naming them in the
+  same order. Or `Reference{Kind: ReferenceSample, Image, Text}`
+  — a page/line with its known transcription.
+- `Learn(ctx, refs) (*Profile, error)` segments glyphs
+  (connected components, direction-aware: `DirectionVertical` is
+  Mongolian top-to-bottom, columns left-to-right) and zips them
+  with the named runes. A count mismatch is an error with both
+  counts, never a silent misalignment. `Profile` reports
+  `Charset`, per-rune `TemplateCount`, `Missing()` and
+  `Coverage()`, and saves/loads as versioned JSON
+  (`Save`/`LoadProfile`) — teach a script once, share the profile.
+- `OCR.Profile` or `Options.Profile` makes `Read` use template
+  matching instead of the nonsense baseline: chars with boxes,
+  confidence from template distance, nearest alternatives, words
+  and lines grouped by gaps. A glyph too far from every template
+  reads as `□` with low confidence and alternatives — located
+  and flagged, never dropped, never silently guessed.
+  `Page.Warnings` names the route and the coverage
+  (matched/total, unknown count). Fallback plans with no reader
+  (mn-Mong, heuristic Mongolian/Coptic) point here.
+
+Honest limits: few-shot template matching, not a trained model.
+Separated print glyphs only — connected/cursive scripts segment
+poorly by connected components (Mongolian letters join along the
+stem; column slicing is designed-for, not built). A reference in
+the same font at a similar size works best. Better than nothing,
+labelled as exactly that.
+
 Stubbed vs real: the surface, validation, ink-box layout, hOCR
-rendering, language-code resolution and scoring are real.
-Recognition, alternatives, chars, style/ink/rise evidence,
-orientation/script detection, charset, quality, graphics and
-multi-language reading are not computed yet and say so in their
-zero values.
+rendering, language-code resolution, reference-sheet template
+matching and scoring are real. Trained-model recognition,
+style/ink/rise evidence, orientation/script detection, quality,
+graphics and multi-language reading are not computed yet and say
+so in their zero values.
 
 ## Scoring tool
 

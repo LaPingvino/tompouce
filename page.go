@@ -200,6 +200,12 @@ const (
 	DirectionUnknown Direction = iota
 	DirectionLTR
 	DirectionRTL
+	// DirectionVertical is top-to-bottom glyphs in columns
+	// progressing left-to-right: traditional Mongolian.
+	DirectionVertical
+	// DirectionVerticalRTL is top-to-bottom glyphs in columns
+	// progressing right-to-left: Japanese vertical text.
+	DirectionVerticalRTL
 )
 
 // Line is one line of recognised text, with the evidence a
