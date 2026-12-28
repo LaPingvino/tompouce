@@ -5,7 +5,7 @@
 //
 // Usage:
 //
-//	tompouce [-text] [-dpi N] page.png
+//	tompouce [-text] [-dpi N] [-model eng.traineddata] page.png
 //	tompouce -score expected.txt result.hocr
 //	tompouce -inspect eng.traineddata
 package main
@@ -29,16 +29,17 @@ func main() {
 	text := flag.Bool("text", false, "print plain text instead of hOCR")
 	dpi := flag.Float64("dpi", 0, "image resolution in pixels per inch (0: unknown)")
 	lang := flag.String("lang", "", "model language (default eng)")
+	modelFile := flag.String("model", "", ".traineddata model file to read with (none: nonsense baseline)")
 	scoreFile := flag.String("score", "", "score the hOCR file argument against this expected-text file")
 	inspect := flag.Bool("inspect", false, "inspect a .traineddata model file and print its summary")
 	flag.Parse()
-	if err := run(*text, *dpi, *lang, *scoreFile, *inspect, flag.Args()); err != nil {
+	if err := run(*text, *dpi, *lang, *modelFile, *scoreFile, *inspect, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "tompouce:", err)
 		os.Exit(1)
 	}
 }
 
-func run(text bool, dpi float64, lang, scoreFile string, inspect bool, args []string) error {
+func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool, args []string) error {
 	if inspect {
 		if len(args) != 1 {
 			return fmt.Errorf("-inspect wants one .traineddata file argument")
@@ -109,6 +110,13 @@ func run(text bool, dpi float64, lang, scoreFile string, inspect bool, args []st
 		return err
 	}
 	ocr := &tompouce.OCR{Language: lang}
+	if modelFile != "" {
+		data, err := os.ReadFile(modelFile)
+		if err != nil {
+			return err
+		}
+		ocr.TrainingData = data
+	}
 	defer ocr.Close(context.Background())
 	page, err := ocr.Read(context.Background(), img, &tompouce.Options{DPI: dpi})
 	if err != nil {

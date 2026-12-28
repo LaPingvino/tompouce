@@ -27,17 +27,24 @@ same hOCR out, no WASM blob, no install. The minimum already buys
 multilingual hOCR everywhere the host ships (desktop, web, Plan 9);
 the upside is a decoder that can take a grammar bias.
 
-## Current state: real engine reads lines, layout next
+## Current state: real engine reads pages
 
 With a supplied LSTM traineddata model, `Read` runs the real
-engine — feature extraction, forward pass, CTC greedy decode —
-on one line: an `Options.Region` crop, or a line-shaped whole
-image. Words carry char boxes and softmax confidences;
-alternatives are nil (greedy computed none). Full-page layout
-is not built yet, so a page (or no model) still gets the
+engine — layout, feature extraction, forward pass, CTC greedy
+decode — on a full page: ink-projection line finding, columns
+split at wide gaps (scene numbers and dual dialogue become
+their own segments), each segment recognised in page
+coordinates, lines grouped into regions at paragraph gaps. A
+line-shaped area (or `Options.Region` crop) reads as one line.
+Words carry char boxes and softmax confidences; alternatives
+are nil (greedy computed none). No model still gets the
 deliberately nonsensical baseline: ink bounding box, one word
 `tompouce`, confidence 0, and a warning saying so. Nothing is
-faked in either path.
+faked in either path. Layout limits, stated in `Warnings` on
+every page read: clean scans, no skew correction, tables and
+graphics not classified, general multi-column order is
+bands-top-to-bottom/segments-left-to-right (dual dialogue as
+line pairs, matching the oracle).
 
 Line-level measurement (2026-12-28): the oracle's 12 line
 boxes on the fixture page, padded as a layout crop pads
@@ -47,7 +54,11 @@ the two dual-dialogue lines, where one oracle box spans two
 columns (`ANNA BRAM` reads with garble between the columns
 until layout splits them). The ten single-column lines are
 exact, `(30s)` and `(40s)` included. `TestOracleLinesGreedy`
-logs every line.
+logs every line. With layout splitting the columns, the full
+page read matches all 51 oracle words; the only differences
+from the oracle transcript are the three scene numbers the
+oracle dropped (right-hand 1, both 2s — tompouce reads 54
+words in 17 segment lines against the oracle's 51 in 12).
 
 Measured on the fixture page (`testdata/page.png`, a screenplay
 page) against the ocrwasm oracle's own transcript
@@ -56,7 +67,8 @@ page) against the ocrwasm oracle's own transcript
 | engine | word P | word R | word F1 | CER | hOCR structure |
 |---|---|---|---|---|---|
 | oracle (ocrwasm, Tesseract 5.3.0) vs itself | 1.000 | 1.000 | 1.000 (51/51) | 0.000 | valid, 12 lines |
-| tompouce nonsense baseline | 0.000 | 0.000 | 0.000 (0/51) | 0.981 | valid, 1 line |
+| tompouce layout + eng + greedy | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
+| tompouce nonsense baseline (no model) | 0.000 | 0.000 | 0.000 (0/51) | 0.981 | valid, 1 line |
 
 `TestRatchet` logs these numbers on every `go test -v` run and
 asserts structure passes and the score stays at or above the recorded
@@ -87,7 +99,8 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   InQuire pdfread's `OCR` and `ResolutionOCR` shapes.
 - `TrainingData` is parsed for real (container, charset, recoder,
   network spec; nil will mean a built-in English model later) and
-  hashed into `Info`; the weights are not run yet.
+  hashed into `Info`; with a runnable LSTM model, `Read` runs
+  it (layout + forward pass + CTC greedy) on lines and pages.
   `InspectModel(data)` returns the summary.
 
 **Native (past the border):**
@@ -128,7 +141,8 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
 - `Info()` — name, version, language, model sha256, model version,
   charset (from the profile, else the parsed model; nil while
   unknown, never faked). Cache keys should include it.
-- `Layout(ctx, img, opts)` — lines with boxes, no text claimed.
+- `Layout(ctx, img, opts)` — found line segments with ink
+  boxes, columns split, no text claimed.
 - `Detect(ctx, img)` — orientation/script/language before reading;
   `DetectOrientation` is its subset. Honest zero from the baseline.
 - Concurrency: one `OCR` is safe for concurrent calls (mutex
@@ -293,13 +307,15 @@ no word lists it has no provenance for). An unsupported
 language joins the shipped merged dictionary by appending a
 word list, not by training a model.
 
-Stubbed vs real: the surface, validation, ink-box layout, hOCR
-rendering, language-code resolution, reference-sheet template
-matching, traineddata parsing (including the serialized weights
-tree), line feature extraction and scoring are real. Trained-model recognition,
-style/ink/rise evidence, orientation/script detection, quality,
-graphics and multi-language reading are not computed yet and say
-so in their zero values.
+Stubbed vs real: the surface, validation, ink-projection
+layout with column split, hOCR rendering, language-code
+resolution, reference-sheet template matching, traineddata
+parsing (including the serialized weights tree), line feature
+extraction, LSTM inference with CTC greedy decoding and
+scoring are real. Beam alternatives, style/ink/rise evidence,
+orientation/script detection, quality, graphics/table
+classification and multi-language reading are not computed
+yet and say so in their zero values.
 
 ## Sitelen Pona support
 
@@ -352,8 +368,8 @@ neighbouring glyphs together. Provenance and regeneration:
 ## Scoring tool
 
 ```
-go run ./cmd/tompouce testdata/page.png            # hOCR out
-go run ./cmd/tompouce -text testdata/page.png      # plain text
+go run ./cmd/tompouce -model testdata/eng.traineddata testdata/page.png            # hOCR out
+go run ./cmd/tompouce -text -model testdata/eng.traineddata testdata/page.png      # plain text
 go run ./cmd/tompouce -score testdata/oracle.txt result.hocr
 go run ./cmd/tompouce -inspect testdata/eng.traineddata
 ```
@@ -424,11 +440,21 @@ ratchet floor in the same change:
    convolve border +1 paper white instead of upstream's
    randomized fill, exact tanh/logistic instead of lookup
    tables. Measured above: 10/12 oracle lines exact.
-4. **Layout** — next: line finding on a full page (including
-   splitting dual-dialogue columns), then the page ratchet
-   climbs from the nonsense floor toward the oracle.
-5. **Beam decoding** — after layout: beam search with
-   `Alternatives`, `Bias`, `Lexicon` and `Dictionary` live.
+4. **Layout** — done. Ink-projection line finding (row bands,
+   dot-gap merging), column split at x gaps over twice the
+   band height, reading order bands top-to-bottom and
+   segments left-to-right (dual dialogue as line pairs,
+   matching the oracle), regions at paragraph gaps. Page
+   ratchet climbed from the nonsense floor (F1 0.000,
+   CER 0.981) to F1 0.971 / CER 0.023, structure valid,
+   17 segment lines and 54 words against the oracle's 12
+   and 51 — every oracle word matched, plus three scene
+   numbers the oracle dropped. Limits: clean scans, no skew
+   correction, tables/graphics unclassified, general
+   multi-column reading order beyond the band rule later.
+5. **Beam decoding** — next: beam search with
+   `Alternatives`, `Bias`, `Lexicon` and `Dictionary` live,
+   then more pages and models against the ratchet.
 
 ## Provenance
 

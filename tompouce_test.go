@@ -180,8 +180,15 @@ func TestLayoutAndOrientation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) != 1 || lines[0].Words != nil || !lines[0].Box.In(img.Bounds()) || lines[0].Box.Empty() {
-		t.Errorf("layout = %+v", lines)
+	// 17 segments: scene numbers and dual-dialogue columns
+	// split from their bands (layout_test.go pins the boxes).
+	if len(lines) != 17 {
+		t.Fatalf("layout lines %d, want 17", len(lines))
+	}
+	for _, l := range lines {
+		if l.Words != nil || !l.Box.In(img.Bounds()) || l.Box.Empty() {
+			t.Errorf("layout line = %+v", l)
+		}
 	}
 	ori, err := o.DetectOrientation(context.Background(), img)
 	if err != nil {
@@ -252,8 +259,11 @@ func TestContextAndConcurrency(t *testing.T) {
 // truth: the ratchet measures distance to the engine being traced.
 func TestRatchet(t *testing.T) {
 	const (
-		baselineF1  = 0.0 // nonsense baseline, measured 2026-12-28
-		baselineCER = 1.0 // nonsense baseline ceiling
+		// Layout + eng + greedy, measured 2026-12-28: all 51
+		// oracle words matched, 54 got (three scene numbers
+		// the oracle dropped), 17 segment lines vs oracle 12.
+		baselineF1  = 0.97
+		baselineCER = 0.03
 	)
 	img := fixture(t)
 	expected, err := os.ReadFile("testdata/oracle.txt")
@@ -270,12 +280,26 @@ func TestRatchet(t *testing.T) {
 		t.Errorf("oracle reference does not score near-perfect against itself: %s", oracleScore)
 	}
 
-	hocr, err := tompouce.New().HOCR(context.Background(), img)
+	// The no-model nonsense baseline, logged for the record:
+	// F1 0.000, CER 0.981, structure valid, 1 line.
+	baseHOCR, err := tompouce.New().HOCR(context.Background(), img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("tompouce nonsense baseline (no model) vs oracle transcript: %s",
+		score.HOCR(string(expected), baseHOCR, img.Bounds()))
+
+	eng, err := os.ReadFile("testdata/eng.traineddata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &tompouce.OCR{Language: "en", TrainingData: eng}
+	hocr, err := reader.HOCR(context.Background(), img)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := score.HOCR(string(expected), hocr, img.Bounds())
-	t.Logf("tompouce baseline vs oracle transcript: %s", r)
+	t.Logf("tompouce layout+eng+greedy vs oracle transcript: %s", r)
 	if !r.Structure.Valid() {
 		t.Errorf("hOCR structure broken: %s", r)
 	}

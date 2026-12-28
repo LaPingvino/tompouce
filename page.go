@@ -25,9 +25,10 @@
 // the sibling music-OCR project, via Crop.
 //
 // Current state: with a supplied LSTM model, Read runs the real
-// engine (forward pass + CTC greedy) on a single line; full-page
-// layout is not built yet, so pages and model-less reads get a
-// deliberately nonsensical baseline that says so in Warnings.
+// engine (forward pass + CTC greedy) on single lines and, via
+// ink-projection layout with column split, on full pages.
+// Model-less reads get a deliberately nonsensical baseline that
+// says so in Warnings.
 // Every evidence field not computed is left at its zero value,
 // which always means unknown / not computed.
 package tompouce

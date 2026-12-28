@@ -68,9 +68,9 @@ func TestReadModelRegionLine(t *testing.T) {
 }
 
 // A line-shaped whole image with a model also reads; a full
-// page with a model still gets the honest nonsense baseline
-// (layout not built), and no model changes nothing.
-func TestReadModelLineImageAndPageBaseline(t *testing.T) {
+// page with a model reads through layout; no model changes
+// nothing (nonsense baseline).
+func TestReadModelLineImageAndPage(t *testing.T) {
 	o, img := engOCR(t)
 	lineImg := Crop(img, image.Rect(151, 143, 644, 173))
 	page, err := o.Read(context.Background(), lineImg, nil)
@@ -85,17 +85,76 @@ func TestReadModelLineImageAndPageBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(page.Text()) != "tompouce" {
-		t.Errorf("full page with model read %q, want nonsense baseline until layout", page.Text())
+	// Every oracle word, plus the three scene numbers the
+	// oracle dropped (right 1, both 2s); dual dialogue as
+	// separate segments in oracle line-pair order.
+	want := "1\nINT. OFFICE KITCHEN - DAY\n1\n" +
+		"A biscuit tin on the counter. ANNA (30s) eyes it.\n" +
+		"ANNA\nJust one left.\nSMASH CUT TO:\nMAIN TITLES\n" +
+		"2\nINT. OPEN-PLAN OFFICE - CONTINUOUS\n2\n" +
+		"BRAM (40s) wheels his chair past, a biscuit in his mouth.\n" +
+		"ANNA\nBRAM\nYou didn't.\nI did.\nEND OF ACT ONE\n"
+	if got := page.Text(); got != want {
+		t.Errorf("full page read:\n%q\nwant:\n%q", got, want)
+	}
+	if n := len(page.Lines()); n != 17 {
+		t.Errorf("page lines %d, want 17 segments", n)
+	}
+	if n := len(page.Words()); n != 54 {
+		t.Errorf("page words %d, want 54 (51 oracle + 3 scene numbers)", n)
+	}
+	for _, w := range page.Words() {
+		if w.Confidence <= 0 || w.Confidence > 1 || !w.Box.In(img.Bounds()) {
+			t.Errorf("word %+v", w)
+		}
+	}
+	if !strings.Contains(strings.Join(page.Warnings, " "), "layout is ink-projection") {
+		t.Errorf("warnings %v do not name layout heuristic", page.Warnings)
+	}
+	// Border renders the same reading.
+	if h, err := o.HOCR(context.Background(), img); err != nil ||
+		!strings.Contains(h, "biscuit") || !strings.Contains(h, "CONTINUOUS") {
+		t.Errorf("border HOCR err=%v:\n%s", err, h)
+	}
+	if txt, err := o.Text(context.Background(), img); err != nil || txt != want {
+		t.Errorf("border Text err=%v %q", err, txt)
+	}
+	// Deterministic.
+	again, err := o.Read(context.Background(), img, nil)
+	if err != nil || again.Text() != want {
+		t.Errorf("second read differs: err=%v %q", err, again.Text())
 	}
 
 	bare := &OCR{Language: "en"}
-	page, err = bare.Read(context.Background(), lineImg, nil)
+	page, err = bare.Read(context.Background(), img, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(page.Text()) != "tompouce" {
-		t.Errorf("no-model line read %q, want baseline", page.Text())
+		t.Errorf("no-model page read %q, want baseline", page.Text())
+	}
+}
+
+// A blank page with a model: no lines, no words, no crash,
+// and a warning saying so — never the nonsense word.
+func TestReadModelBlankPage(t *testing.T) {
+	o, _ := engOCR(t)
+	blank := image.NewRGBA(image.Rect(0, 0, 850, 1100))
+	for y := 0; y < 1100; y++ {
+		for x := 0; x < 850; x++ {
+			blank.Set(x, y, image.White)
+		}
+	}
+	page, err := o.Read(context.Background(), blank, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Lines()) != 0 || len(page.Words()) != 0 || page.Text() != "" {
+		t.Errorf("blank page read lines=%d words=%d text=%q",
+			len(page.Lines()), len(page.Words()), page.Text())
+	}
+	if !strings.Contains(strings.Join(page.Warnings, " "), "no ink lines found") {
+		t.Errorf("blank warnings %v", page.Warnings)
 	}
 }
 

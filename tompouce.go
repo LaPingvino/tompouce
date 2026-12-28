@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.2.0-greedy"
+const Version = "0.3.0-layout"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -44,10 +44,10 @@ var (
 // on a mutex (the baseline reads one image at a time, like
 // ocrwasm), and Close is idempotent with reopen-on-use.
 //
-// The engine behind it reads single lines for real when given a
-// model; pages still get the honest nonsense baseline until
-// layout lands. Tracing slices replace the insides without
-// changing this surface.
+// The engine behind it reads for real when given a model:
+// single lines directly, full pages through layout. Without a
+// model it is the honest nonsense baseline. Tracing slices
+// replace the insides without changing this surface.
 type OCR struct {
 	// Language is the model's language as a BCP 47 tag ("en",
 	// "pt-BR", "eo"); ModelCode resolves it to a traineddata
@@ -59,10 +59,9 @@ type OCR struct {
 	Language string
 	// TrainingData is the model's .traineddata. Nil will mean the
 	// built-in English model once one is embedded. When set and
-	// parseable as an LSTM model, Read runs it on a single line
-	// (Options.Region crop, or a line-shaped whole image) with
-	// CTC greedy decoding; full-page layout is not built yet, so
-	// a page still gets the nonsense baseline and says so.
+	// parseable as an LSTM model, Read runs it with CTC greedy
+	// decoding: on a single line for a line-shaped area, over
+	// layout-found line segments (columns split) for a page.
 	TrainingData []byte
 	// Fallbacks is manual fallback configuration: BCP 47 tag
 	// (lower-case) to the plan to use for a language with no
@@ -332,12 +331,13 @@ type Orientation struct {
 // Read recognises img and returns the structured Page. This is the
 // main entry; HOCR, HOCRAt and Text are renderings of its result.
 //
-// With a supplied LSTM model and a single line (Options.Region
-// crop or line-shaped image) the real engine recognises it:
-// words, char boxes, softmax confidences, alternatives nil
-// (greedy). Otherwise the nonsense baseline finds the ink
-// bounding box, puts one word — "tompouce", confidence 0 — over
-// it, and says so in Warnings; page layout is not built yet.
+// With a supplied LSTM model the real engine recognises: a
+// line-shaped area as one line, a page through layout (found
+// line segments, columns split at wide gaps, regions at
+// paragraph gaps) — words, char boxes, softmax confidences,
+// alternatives nil (greedy). Without a model the nonsense
+// baseline finds the ink bounding box, puts one word —
+// "tompouce", confidence 0 — over it, and says so in Warnings.
 func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -396,19 +396,30 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		}
 		// Latin tok: fall through, honestly unread by sitelen.
 	}
-	if opts != nil && !opts.Region.Empty() || lineShaped(area) {
-		opts.progress(StageLayout)
-		page, ok, err := o.readModelLine(img, opts, area)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			opts.progress(StageRecognise)
-			return page, nil
-		}
+	// With a model: a line-shaped area (or an explicit
+	// single-line/word segmentation) reads as one line;
+	// anything taller is a page and goes through layout.
+	// No model: both return ok=false and the baseline below
+	// answers, unchanged.
+	singleLine := lineShaped(area) ||
+		(opts != nil && (opts.Segment == SegmentSingleLine || opts.Segment == SegmentSingleWord))
+	opts.progress(StageLayout)
+	var page *Page
+	var ok bool
+	var err error
+	if singleLine {
+		page, ok, err = o.readModelLine(img, opts, area)
+	} else {
+		page, ok, err = o.readModelPage(img, opts, area)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		opts.progress(StageRecognise)
+		return page, nil
 	}
 	box, ink := inkBoxIn(img, area)
-	opts.progress(StageLayout)
 	if !ink {
 		box = defaultBox(area)
 	}
@@ -444,7 +455,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			warnings = append(warnings, "no "+l+" model and no fallback reader: provide a reference sheet (Learn) for best-effort template matching")
 		}
 	}
-	page := &Page{
+	page = &Page{
 		Bounds:   img.Bounds(),
 		DPI:      opts.dpi(),
 		Language: lang,
@@ -500,9 +511,12 @@ func (o *OCR) sitelenPackFor(opts *Options) (LanguagePack, bool, bool) {
 }
 
 // Layout finds the page's text lines without recognising them:
-// lines with boxes and sizes, Words nil — no text claimed. The
-// baseline returns the one ink-box line it computes, or no lines
-// for a blank page.
+// line segments with ink boxes, Words nil — no text claimed.
+// Ink-projection line finding with column split at wide gaps
+// (layout.go): side-by-side columns come back as separate
+// segments in reading order, bands top to bottom, segments
+// left to right. Clean scans; no skew correction. A blank
+// page gives no lines.
 func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Line, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -520,12 +534,16 @@ func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Lin
 	if opts != nil && !opts.Region.Empty() {
 		area = opts.Region
 	}
-	box, ink := inkBoxIn(img, area)
+	found := findLines(img, area)
 	opts.progress(StageLayout)
-	if !ink {
+	if len(found) == 0 {
 		return nil, nil
 	}
-	return []Line{{Box: box, Size: float64(box.Dy())}}, nil
+	lines := make([]Line, len(found))
+	for i, fl := range found {
+		lines[i] = Line{Box: fl.Box, Direction: DirectionLTR}
+	}
+	return lines, nil
 }
 
 // Detect reports the page's orientation, script and language, so a
