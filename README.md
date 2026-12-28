@@ -498,6 +498,13 @@ ratchet floor in the same change:
 
 ## Licence
 
-Licence TBD by the project owner. Note for that decision: Tesseract
-and the tessdata models are Apache-2.0. This repository is local and
-unpublished for now.
+Apache-2.0 (see [LICENSE](LICENSE)), following Tesseract and the
+tessdata models. [NOTICE](NOTICE) credits the third-party material:
+Tesseract/tessdata_fast (Apache-2.0, including the
+`testdata/eng.traineddata` fixture), the nasin-nanpa font
+(jan Itan, MIT; glyph templates and sitelen test images derived
+from it, font itself not redistributed), the public-domain Toki
+Pona dictionary words, and Lexington's fixture page (MIT).
+[docs/licence-audit.md](docs/licence-audit.md) is the pre-publication
+audit: every file's provenance, the dependency audit (Go standard
+library only), and consumer compatibility.

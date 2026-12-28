@@ -1,0 +1,64 @@
+tompouce
+Copyright 2026 Joop Kiefte
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes material derived from or redistributing:
+
+1. Tesseract OCR and the tessdata_fast trained models
+   (https://github.com/tesseract-ocr/tesseract,
+   https://github.com/tesseract-ocr/tessdata_fast)
+   Copyright the Tesseract contributors, Apache License 2.0.
+   tompouce is a reimplementation ("trace") of Tesseract's LSTM
+   engine: traineddata formats and LSTM equations were read from
+   the public Tesseract sources (cited in code headers and README
+   Provenance) and re-expressed in original Go; no Tesseract code
+   is copied. testdata/eng.traineddata is the unmodified English
+   tessdata_fast model, redistributed as a test fixture under
+   Apache-2.0. testdata/oracle.hocr and testdata/oracle.txt are
+   Tesseract 5.3.0 output on the fixture page.
+
+2. nasin-nanpa font 4.0.2 UCSUR by jan Itan
+   (https://github.com/ETBCOR/nasin-nanpa), MIT License.
+   The font itself is not redistributed. profiles/tok-qabp.json
+   (16x16 glyph templates), testdata/sitelen-pona-chart.png and
+   testdata/sitelen-pona-page.png are derived from rendering it;
+   profiles/tok-qabp-words.tsv is the word-to-codepoint mapping
+   from its glyph names. The MIT License text:
+
+   MIT License
+
+   Copyright (c) 2022 jan Itan
+
+   Permission is hereby granted, free of charge, to any person
+   obtaining a copy of this software and associated documentation
+   files (the "Software"), to deal in the Software without
+   restriction, including without limitation the rights to use,
+   copy, modify, merge, publish, distribute, sublicense, and/or
+   sell copies of the Software, and to permit persons to whom the
+   Software is furnished to do so, subject to the following
+   conditions:
+
+   The above copyright notice and this permission notice shall be
+   included in all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+   OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+   HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+   OTHER DEALINGS IN THE SOFTWARE.
+
+3. Toki Pona dictionary words (Sonja Lang). The official Toki
+   Pona Dictionary (pu) is in the public domain; ku words are
+   CC0. The 148 gloss words in profiles/ are credited here
+   although no licence requires it.
+
+4. testdata/page.png, copied unchanged from Lexington
+   (https://github.com/LaPingvino/lexington), MIT License,
+   Copyright (c) 2021 Joop Kiefte.
+
+Full per-file provenance: docs/licence-audit.md, README
+Provenance, testdata/README.md, profiles/README.md.
