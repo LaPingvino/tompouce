@@ -330,6 +330,9 @@ var scriptNames = map[string]string{
 	// Qpon (Joop's coinage, canonical here) and Spon alias for
 	// Sitelen Pona; x-sitelen-pona is the form seen in the wild.
 	"qpon": "Sitelen_Pona", "spon": "Sitelen_Pona",
+	// Qabp is the strict ISO 15924 private-use fit (Qaaa-Qabx;
+	// CLDR excluded/safe subrange Qaaq-Qabx, p for pona).
+	"qabp": "Sitelen_Pona",
 }
 
 // scriptNeighbours are close language models to try after a
