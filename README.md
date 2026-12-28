@@ -103,8 +103,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   pages designed for, not built), `Alternatives` (top-n / beam
   width), `Charset`, `Blacklist`, `Segment` (typed segmentation
   modes), `Bias` (grammar hook: log-space bonus per candidate
-  rune) composing with `Lexicon` (document vocabulary) during
-  future beam decoding, `Progress` (preprocess/layout/recognise),
+  rune) composing with `Dictionary` (merged weighted word
+  list, below) and `Lexicon` (document vocabulary layered over
+  it) during future beam decoding, `Progress` (preprocess/layout/recognise),
   `Variables` (Tesseract passthrough for tracing parity; unknown
   keys error — the baseline knows none).
 - `ModelCode(tag)` — BCP 47 → traineddata code (`pt-BR`→`por`,
@@ -199,6 +200,86 @@ stem; column slicing is designed-for, not built). A reference in
 the same font at a similar size works best. Better than nothing,
 labelled as exactly that.
 
+**Flexible dictionary: a word list is most of a language
+model.** The eng model's bulk is its system DAWG — 3,694,794 of
+4,113,088 bytes. Extracted, it is 338,080 words with no
+frequencies (the punc/number dawgs are patterns: 561 and 442,
+NULL wildcard). `ModelDictionary(data)` extracts it into a
+`Dictionary`: weighted entries, `Contains` / `HasPrefix` /
+`Completions` (the beam-pruning questions), `Score`/`Bonus`
+(log-space decode bias, absent words below the rarest present
+one), `Add`/`Merge` (layer a document lexicon over a base),
+`Prune` (charset, length, weight, language), `Save`/
+`LoadDictionary` (own versioned format: front-coded sorted
+spellings + flate), and `ParseWordList` for plain word lists
+with optional frequencies and hunspell `.dic` basics (count
+header, `/flags` stripped, no affix expansion). `OCR.Dictionary`
+/ `Options.Dictionary` wire it in, `Options.Lexicon` layers
+over it at boosted weight, and `Bias` composes per-rune on
+top; the baseline names the dictionary in `Page.Warnings` and
+claims no effect until the decoder lands.
+
+Measured extract-and-rebuild (eng, `TestModelDictionarySizes`
+logs it every run):
+
+| form | words | bytes | bytes/word |
+|---|---|---|---|
+| system DAWG as shipped | 338,080 | 3,694,794 | 10.93 |
+| rebuilt Dictionary, all words | 338,080 | 884,610 | 2.62 |
+| ascii letters/apostrophe/hyphen | 321,432 | 802,880 | 2.50 |
+| length ≤ 8 | 219,171 | 445,056 | 2.03 |
+| length ≤ 6 | 126,034 | 203,211 | 1.61 |
+
+Prunes are by charset/length, honestly: the dawg carries no
+frequencies, so there is no frequency cut to make until real
+frequencies are merged in. Even unpruned, the dictionary is
+24% of the dawg's size — the dawg bulk question answers
+itself: ship the network (0.4 MB) plus a rebuilt, pruned,
+extended dictionary, not the dawg.
+
+**Merged weighted word list: one file, many languages.** A
+`Dictionary` holds several languages in one shared structure:
+a spelling shared across languages (cognates, loanwords,
+names — "hotel", "radio") is stored once, carrying a weight
+per language (`DictEntry{Word, Lang, Weight}`,
+`AddLanguage`, `Languages()`, `ContainsIn`, `ScoreIn`/
+`BonusIn`, `CompletionsTagged`). `WeightedBonus(word, priors)`
+is the mixed-page decode story: one structure, per-region
+language prior reweights it. Serialisation supports the
+merged form natively (language table, shared front-coded
+spellings, per-language membership bitmap or sparse indexes
+plus weights) and round-trips per-language scores exactly.
+
+Merged-vs-separate, measured (`TestMergedVsSeparateSizes`):
+no second real word list is installed on this system (no
+hunspell/myspell/dict directories), so two honest data
+points. Eng plus tiny example tet/tok/eo lists (a dozen words
+each, examples only): separate 884,860 bytes, merged 885,146
+— merging dozen-word lists into a 338k base costs slightly
+more than three tiny files; the overhead is the language
+table and base bitmap. A labelled simulation — a second
+48,298-word list of every 7th eng word, standing in for a
+cognate/loanword-heavy language whose spellings largely
+already exist in the base: separate 1,069,387 bytes, merged
+885,120 (82.8%), spellings unchanged at 338,080. The saving
+is shared spellings stored once plus shared prefixes in the
+merged sorted order; it grows with overlap and with the
+second list's size. Estimate, labelled as such: a real
+second language of ~100k words sharing a third of its
+spellings with the base would land between those points,
+closer to the simulation the more cognate-heavy it is.
+
+That makes the unsupported-language recipe concrete: script
+model + charset restriction + dictionary. Tetum is
+`script/Latin` plus a Tetum word list; Toki Pona is
+`script/Latin`, its 14-letter charset, and ~140 words.
+`LanguagePack` bundles the recipe (fallback plan, charset,
+dictionary, optional reference profile; `PackFor("tok")`
+fills the skeleton from the fallback table — tompouce bundles
+no word lists it has no provenance for). An unsupported
+language joins the shipped merged dictionary by appending a
+word list, not by training a model.
+
 Stubbed vs real: the surface, validation, ink-box layout, hOCR
 rendering, language-code resolution, reference-sheet template
 matching, traineddata parsing and scoring are real. Trained-model recognition,
@@ -268,7 +349,13 @@ ink-box line becomes real segmentation before recognition needs it.
   sources: `src/ccutil/tessdatamanager.h/.cpp` (container and
   component enum), `src/lstm/lstmrecognizer.cpp` (recognizer
   serialization order), `src/ccutil/unicharcompress.h` (recoder),
-  and the VGSL spec documentation (network spec syntax).
+  `src/dict/dawg.h/.cpp` (squished DAWG: magic 42, edge records,
+  flag bits; the walk verified against the eng fixture), and
+  the VGSL spec documentation (network spec syntax). No second
+  word list was available locally for the merged-dictionary
+  measurement; the tet/tok/eo lists in tests are labelled
+  examples, and the shared-spelling simulation is labelled as
+  a simulation.
 - Everything else is original code written for this project,
   informed by the public Tesseract / tesseract-wasm / gogosseract
   sources named above. No code was copied from them.

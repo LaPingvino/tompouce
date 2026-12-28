@@ -72,6 +72,14 @@ type OCR struct {
 	// When set, Read uses it instead of the nonsense baseline;
 	// Options.Profile overrides it per read.
 	Profile *Profile
+	// Dictionary is the reader's word list for decode bias:
+	// extracted from a model (ModelDictionary), parsed from a
+	// word list (ParseWordList), or built in code. For a
+	// language with no traineddata it is, with a script model
+	// and a charset restriction, most of a language model.
+	// Options.Dictionary overrides it per read;
+	// Options.Lexicon layers over whichever is in effect.
+	Dictionary *Dictionary
 
 	mu sync.Mutex
 }
@@ -217,12 +225,21 @@ type Options struct {
 	Segment SegmentMode
 	// Bias is a grammar hook for decoding; nil for none.
 	Bias Bias
+	// Dictionary is the word list for this read, overriding
+	// OCR.Dictionary. Composition during beam decoding
+	// (designed; the decoder is not built yet): path score =
+	// image evidence + Dictionary.Bonus(word) at word
+	// boundaries + Bias(prefix, next) per rune. The baseline
+	// names it in Page.Warnings and claims no effect.
+	Dictionary *Dictionary
 	// Lexicon is the document's known vocabulary — names, terms,
-	// glossary — biasing decoding towards these words. It
-	// composes with Bias: during beam decoding a candidate word
-	// in the lexicon earns a bonus, and Bias adds its per-rune
-	// grammar bonus on top; neither overrides the image evidence,
-	// both only break near-ties. The baseline ignores both.
+	// glossary — biasing decoding towards these words. It is
+	// sugar over Dictionary: lexicon words layer over the
+	// effective dictionary at ten times its average weight, so
+	// they earn a positive Bonus without a special case. It
+	// composes with Bias as Dictionary does; neither overrides
+	// the image evidence, both only break near-ties. The
+	// baseline ignores both.
 	Lexicon []string
 	// Progress, if set, is called as stages complete, in order.
 	Progress func(stage Stage, done, total int)
@@ -332,6 +349,9 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	if p := opts.profile(o); p != nil {
 		opts.progress(StageLayout)
 		page := o.readProfile(img, opts, p, area)
+		if w := o.dictionaryWarning(opts); w != "" {
+			page.Warnings = append(page.Warnings, w)
+		}
 		opts.progress(StageRecognise)
 		return page, nil
 	}
@@ -355,6 +375,9 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		lang = strings.Join(explicit, "+")
 	}
 	warnings := []string{"tompouce nonsense baseline: no model was read, the text is a placeholder"}
+	if w := o.dictionaryWarning(opts); w != "" {
+		warnings = append(warnings, w)
+	}
 	if lang == "" {
 		warnings = append(warnings, "language not detected (auto): baseline does not detect, Page.Language is unknown")
 	}

@@ -198,9 +198,9 @@ var fallbacks = func() map[string]Fallback {
 	table := []Fallback{
 		// Accolade's two unsupported languages first.
 		{"tet", "Latin", []string{"script/Latin", "ind", "por"}, "",
-			"Tetum: Latin orthography, Malay and Portuguese loanwords; script model first so no dictionary pulls it to Indonesian"},
+			"Tetum: Latin orthography, Malay and Portuguese loanwords; script model first so no dictionary pulls it to Indonesian — add a Tetum Dictionary (ParseWordList) for real support"},
 		{"tok", "Latin", []string{"script/Latin", "ind"}, "aeijklmnopstuw",
-			"Toki Pona: 14 letters, no capitals or diacritics; the charset restriction is the real model"},
+			"Toki Pona: 14 letters, no capitals or diacritics; charset restriction plus a Dictionary of its ~140 words is most of a language model"},
 		// Constructed and creole languages.
 		{"io", "Latin", []string{"epo", "script/Latin"}, "",
 			"Ido: Esperanto's sibling, same letters, diacritic-free spelling"},

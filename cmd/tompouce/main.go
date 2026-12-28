@@ -11,6 +11,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -68,6 +69,13 @@ func run(text bool, dpi float64, lang, scoreFile string, inspect bool, args []st
 			model.InputHeight, model.InputWidth, model.InputDepth, model.IntMode, model.Recoding)
 		for _, l := range model.Layers {
 			fmt.Printf("  %-10s %-16s params %v detail %q\n", l.Raw, l.Kind, l.Params, l.Detail)
+		}
+		if dict, err := tompouce.ModelDictionary(data); err == nil {
+			var buf bytes.Buffer
+			if err := dict.Save(&buf); err == nil {
+				fmt.Printf("dictionary: %d words extracted from system dawg, rebuilt %d bytes\n",
+					dict.Len(), buf.Len())
+			}
 		}
 		return nil
 	}
