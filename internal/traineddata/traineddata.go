@@ -1,8 +1,8 @@
 // Package traineddata parses Tesseract .traineddata model files:
-// the container, the LSTM unicharset, the recoder, and the
-// recognizer header (network spec and training fields). It does
-// not run the network; inference is a later slice, and the
-// serialized weights stay opaque here.
+// the container, the LSTM unicharset, the recoder, the
+// recognizer header (network spec and training fields), and the
+// serialized network weights tree (weights.go). It does not run
+// the network; inference is a later slice.
 //
 // Format sources (read 2026-12-28, no code copied): Tesseract
 // src/ccutil/tessdatamanager.h/.cpp (container: int32 entry
@@ -121,6 +121,16 @@ type File struct {
 	entries    int
 	components []Component
 	byType     map[Type]Component
+	byteOrder  binary.ByteOrder
+}
+
+// order is the container byte order detected by Parse; nil
+// (zero File) means little-endian.
+func (f *File) order() binary.ByteOrder {
+	if f.byteOrder == nil {
+		return binary.LittleEndian
+	}
+	return f.byteOrder
 }
 
 // Parse reads the container header and offset table and validates
@@ -164,7 +174,7 @@ func Parse(data []byte) (*File, error) {
 	if len(found) == 0 {
 		return nil, fmt.Errorf("traineddata: no components present")
 	}
-	f := &File{data: data, entries: entries, byType: map[Type]Component{}}
+	f := &File{data: data, entries: entries, byType: map[Type]Component{}, byteOrder: order}
 	for j, p := range found {
 		end := int64(len(data))
 		if j+1 < len(found) {
@@ -415,7 +425,7 @@ type Network struct {
 	AdamBeta          float32
 	LearningRate      float32
 	Momentum          float32
-	WeightsBytes      int // serialized network before the spec: opaque this slice
+	WeightsBytes      int // serialized network tree before the spec length+string (see Weights)
 }
 
 // Network parses the lstm component's recognizer header. The

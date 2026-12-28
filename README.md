@@ -282,7 +282,8 @@ word list, not by training a model.
 
 Stubbed vs real: the surface, validation, ink-box layout, hOCR
 rendering, language-code resolution, reference-sheet template
-matching, traineddata parsing and scoring are real. Trained-model recognition,
+matching, traineddata parsing (including the serialized weights
+tree), line feature extraction and scoring are real. Trained-model recognition,
 style/ink/rise evidence, orientation/script detection, quality,
 graphics and multi-language reading are not computed yet and say
 so in their zero values.
@@ -323,10 +324,36 @@ ratchet floor in the same change:
    weights plus recoding. `InspectModel` / `-inspect` report all
    of it; `Info.Charset` is real. The parser also reads the fas
    and legacy osd system models unchanged.
-2. **Feature extraction** — next: image to the LSTM's input
-   features (36px-high line strips), checked against the
-   oracle's behaviour on fixtures.
-3. **LSTM inference** — the network forward pass in pure Go.
+2. **Serialized weights + feature extraction** — done. The LSTM
+   component is: serialized network tree 401,555 bytes, then the
+   49-byte spec string (length-prefixed) and the 28-byte
+   recognizer tail — 401,636 total, no byte unaccounted. The
+   tree is `Series[Input, ConvSeries[Convolve, Tanh], Maxpool,
+   XYTranspose[SummLSTM Lfys48], LSTM Lfx96,
+   RTLReversed[LSTM Lrx96], LSTM Lfx192, Softmax Output]`, every
+   node flagged 192 (layer-specific learning rates, serialized
+   after each plumbing node's children, plus Adam). Weights:
+   18 int8 matrices (mode 133 = int8|Adam|double scales),
+   385,807 values including biases (last column, no separate
+   bias vector), 1,855 per-row float64 scales as stored
+   (dequantized weight = int8 × file_scale / 127). Shapes:
+   conv is window stacking (half 1,1 → 9 features) plus Tanh
+   16×10 — 16 learned 3×3×1 filters; maxpool 3×3; gates
+   CI/GI/GF1/GO at 48×65, 96×145, 96×193, 192×289
+   (ns × na+1, na = ni+ns); output Softmax 111×193. Input
+   StaticShape `[1,36,0,1]` plus loss type 0. X-scale factor 3.
+   Feature extraction (`internal/lstm`): a line image scales
+   uniformly to height 36 (factor 36/source_height, width
+   rounded), greyscale depth 1, black/white points from
+   middle-row local-extrema quartiles, contrast stretch, int8
+   mapping `clip(round(128·((pixel−black)/contrast−1)), −127,
+   127)` — black −127, white +127, mid grey 0, no padding.
+   Scaled width below the x-scale (3) errors, mirroring
+   upstream's min_width. Deviations stated in code: area-weighted
+   resampling and 299/587/114 luminance instead of Leptonica's
+   untraced filters; geometry and value mapping match upstream.
+3. **LSTM inference** — next: the network forward pass in pure
+   Go, consuming the parsed tree and the tensor above.
 4. **CTC / beam decoding** — greedy first for hOCR parity, then
    beam search with `Alternatives`, `Bias` and `Lexicon` live.
 
@@ -351,7 +378,16 @@ ink-box line becomes real segmentation before recognition needs it.
   serialization order), `src/ccutil/unicharcompress.h` (recoder),
   `src/dict/dawg.h/.cpp` (squished DAWG: magic 42, edge records,
   flag bits; the walk verified against the eng fixture), and
-  the VGSL spec documentation (network spec syntax). No second
+  the VGSL spec documentation (network spec syntax). Weights
+  serialization and feature extraction (read 2026-12-28):
+  `src/lstm/network.cpp`, `plumbing.cpp`, `input.cpp`,
+  `convolve.cpp`, `reconfig.cpp`, `maxpool.cpp`,
+  `fullyconnected.cpp`, `lstm.cpp`, `weightmatrix.cpp`,
+  `networkio.cpp`, `static_shape.h`, `lstmrecognizer.cpp`,
+  `src/ccstruct/imagedata.cpp`, `src/ccstruct/matrix.h`,
+  `src/ccstruct/statistc.cpp`, `src/ccutil/genericvector.h` —
+  format and constants only, verified byte-for-byte against
+  the eng fixture where they describe bytes. No second
   word list was available locally for the merged-dictionary
   measurement; the tet/tok/eo lists in tests are labelled
   examples, and the shared-spelling simulation is labelled as
