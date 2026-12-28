@@ -7,6 +7,7 @@ import (
 	"image"
 	"io"
 	"sort"
+	"strings"
 	"unicode"
 )
 
@@ -73,6 +74,21 @@ type Reference struct {
 	// Mongolian is DirectionVertical: glyphs top-to-bottom,
 	// columns left-to-right.
 	Direction Direction
+	// ClusterGlyphs merges nearby connected components into one
+	// glyph before matching: logographs like sitelen pona are
+	// often several detached strokes (63 of 148 nasin-nanpa
+	// glyphs), and component-per-glyph segmentation shreds
+	// them. Clustering needs glyphs spaced wider than their
+	// internal gaps — a chart or spaced print; tightly-set
+	// text stays ambiguous and is a documented bound.
+	ClusterGlyphs bool
+	// Gloss names what a glyph rune means as a word, for
+	// logographic scripts where one glyph is one word and the
+	// charset rune is a private-use codepoint: sitelen pona
+	// U+F1954 -> "pona". Read returns the gloss as the word
+	// (and char) text, never the PUA rune; each glossed glyph
+	// is its own word. Nil for ordinary alphabetic profiles.
+	Gloss map[rune]string
 }
 
 // glyphTemplate is one learned glyph: a normalised bitmap plus
@@ -81,6 +97,14 @@ type glyphTemplate struct {
 	Rune   rune
 	Bitmap [templateSize][templateSize]bool
 	Aspect float64 // width / height of the source glyph box
+	// System is the tag of the profile this template came from
+	// ("tok-Qabp"), stamped by Learn/UnionProfiles so a union
+	// recogniser can attribute each glyph to its system.
+	System string
+	// Gloss is this template's word (logographs), carried per
+	// template because union systems may reuse a rune for a
+	// different word. "" falls back to Profile.Gloss.
+	Gloss string
 }
 
 const templateSize = 16
@@ -97,6 +121,17 @@ type Profile struct {
 	Language  string
 	Script    string
 	Direction Direction
+	// ClusterGlyphs and Gloss carry the Reference meanings:
+	// cluster detached strokes into glyphs, and gloss glyph
+	// runes to words (logographs). See Reference.
+	ClusterGlyphs bool
+	Gloss         map[rune]string
+	// Union marks a merged multi-system profile (UnionProfiles):
+	// templates carry their system, matches attribute per glyph,
+	// and line/page language is the vote of confident glyphs.
+	// Systems lists the member tags in union order.
+	Union   bool
+	Systems []string
 	// Charset is every rune the sheets named, in first-seen order.
 	Charset []rune
 	// Warnings are caveats from learning, as text.
@@ -138,6 +173,15 @@ func (p *Profile) Coverage() float64 {
 		return 1
 	}
 	return float64(len(p.Charset)-len(p.Missing())) / float64(len(p.Charset))
+}
+
+// gloss is the word a glyph rune means, or the rune itself
+// when the profile has no gloss for it.
+func (p *Profile) gloss(r rune) string {
+	if w, ok := p.Gloss[r]; ok {
+		return w
+	}
+	return string(r)
 }
 
 // Learn builds a Profile from reference sheets. Glyphs are
@@ -206,17 +250,32 @@ func Learn(ctx context.Context, refs []Reference) (*Profile, error) {
 			p.Warnings = append(p.Warnings, fmt.Sprintf(
 				"reference %d direction differs from earlier sheets; segmenting it in its own direction", i))
 		}
-		glyphs := segmentGlyphs(ref.Image, ref.Image.Bounds(), dir)
+		if ref.ClusterGlyphs {
+			p.ClusterGlyphs = true
+		}
+		for r, w := range ref.Gloss {
+			if p.Gloss == nil {
+				p.Gloss = map[rune]string{}
+			}
+			p.Gloss[r] = w
+		}
+		glyphs := segmentGlyphs(ref.Image, ref.Image.Bounds(), dir, ref.ClusterGlyphs)
 		if len(glyphs) != len(runes) {
 			return nil, fmt.Errorf(
 				"reference %d (%s): segmented %d glyphs but sheet names %d runes; refusing to misalign",
 				i, ref.Kind, len(glyphs), len(runes))
 		}
 		for j, g := range glyphs {
+			sys := ref.Language
+			if sys == "" {
+				sys = p.Language
+			}
 			p.templates = append(p.templates, glyphTemplate{
 				Rune:   runes[j],
 				Bitmap: normalise(g),
 				Aspect: aspect(g.box),
+				System: sys,
+				Gloss:  ref.Gloss[runes[j]],
 			})
 		}
 	}
@@ -229,6 +288,71 @@ func Learn(ctx context.Context, refs []Reference) (*Profile, error) {
 	}
 	return p, nil
 }
+
+// UnionProfiles merges profiles into one recogniser over all
+// their systems at once: the split between related scripts is
+// a suggestion, not a wall. Each template keeps its system tag
+// (its source profile's Language) and gloss; a match returns
+// word plus system, mixed-system pages read per glyph, and
+// line/page language is attributed by vote of confident
+// glyphs (see readProfile). Adding a system later is just
+// adding its profile here. Directions must agree; clustering
+// is on if any member needs it.
+func UnionProfiles(profiles ...*Profile) (*Profile, error) {
+	if len(profiles) == 0 {
+		return nil, fmt.Errorf("%w: no profiles to union", ErrInvalidOptions)
+	}
+	u := &Profile{Union: true}
+	seenRune := map[rune]bool{}
+	for _, p := range profiles {
+		if p == nil {
+			return nil, fmt.Errorf("%w: nil profile in union", ErrInvalidOptions)
+		}
+		if u.Direction == DirectionUnknown {
+			u.Direction = p.Direction
+		} else if p.Direction != DirectionUnknown && p.Direction != u.Direction {
+			return nil, fmt.Errorf("%w: union profiles disagree on direction", ErrInvalidOptions)
+		}
+		if p.ClusterGlyphs {
+			u.ClusterGlyphs = true
+		}
+		if p.Language != "" {
+			u.Systems = append(u.Systems, p.Language)
+		}
+		for _, r := range p.Charset {
+			if !seenRune[r] {
+				seenRune[r] = true
+				u.Charset = append(u.Charset, r)
+			}
+		}
+		for r, w := range p.Gloss {
+			if u.Gloss == nil {
+				u.Gloss = map[rune]string{}
+			}
+			if cur, ok := u.Gloss[r]; !ok || cur == w {
+				u.Gloss[r] = w
+			}
+			// Conflicting gloss for a shared rune: templates
+			// carry their own gloss, the map keeps the first.
+		}
+		for _, t := range p.templates {
+			if t.System == "" {
+				t.System = p.Language
+			}
+			if t.Gloss == "" {
+				t.Gloss = p.Gloss[t.Rune]
+			}
+			u.templates = append(u.templates, t)
+		}
+		u.Warnings = append(u.Warnings, p.Warnings...)
+	}
+	if u.Direction == DirectionUnknown {
+		u.Direction = DirectionLTR
+	}
+	return u, nil
+}
+
+func joinComma(parts []string) string { return strings.Join(parts, ", ") }
 
 func nonSpaceRunes(s string) []rune {
 	var out []rune
@@ -257,7 +381,7 @@ type glyph struct {
 // segmentGlyphs finds connected ink components in area and
 // returns them in reading order for dir, grouped into lines
 // (rows, or columns when vertical).
-func segmentGlyphs(img image.Image, area image.Rectangle, dir Direction) []glyph {
+func segmentGlyphs(img image.Image, area image.Rectangle, dir Direction, cluster bool) []glyph {
 	area = area.Intersect(img.Bounds())
 	ink := map[image.Point]bool{}
 	for y := area.Min.Y; y < area.Max.Y; y++ {
@@ -299,7 +423,53 @@ func segmentGlyphs(img image.Image, area image.Rectangle, dir Direction) []glyph
 			glyphs = append(glyphs, g)
 		}
 	}
+	if cluster {
+		glyphs = clusterGlyphs(glyphs)
+	}
 	return orderGlyphs(glyphs, dir)
+}
+
+// clusterGlyphs merges connected components that belong to one
+// glyph: boxes expanded by a fraction of the typical glyph
+// size overlap. The scale is the 90th-percentile component
+// height (full-size strokes dominate a logograph chart; dots
+// are the minority), and expansion is 17% of it per side, so
+// internal gaps up to ~34% of glyph height merge while glyphs
+// spaced wider than that stay separate.
+func clusterGlyphs(glyphs []glyph) []glyph {
+	if len(glyphs) < 2 {
+		return glyphs
+	}
+	heights := make([]int, len(glyphs))
+	for i, g := range glyphs {
+		heights[i] = g.box.Dy()
+	}
+	sort.Ints(heights)
+	scale := float64(heights[len(heights)*9/10])
+	pad := int(scale * 0.17)
+	if pad < 1 {
+		pad = 1
+	}
+	merged := true
+	for merged {
+		merged = false
+	outer:
+		for i := range glyphs {
+			for j := i + 1; j < len(glyphs); j++ {
+				a := glyphs[i].box.Inset(-pad)
+				if a.Overlaps(glyphs[j].box.Inset(-pad)) {
+					glyphs[i].box = glyphs[i].box.Union(glyphs[j].box)
+					for pt := range glyphs[j].ink {
+						glyphs[i].ink[pt] = true
+					}
+					glyphs = append(glyphs[:j], glyphs[j+1:]...)
+					merged = true
+					break outer
+				}
+			}
+		}
+	}
+	return glyphs
 }
 
 // orderGlyphs groups glyphs into lines/columns and sorts each
@@ -427,34 +597,55 @@ func distance(bm [templateSize][templateSize]bool, asp float64, t glyphTemplate)
 	return min(1, d)
 }
 
-// candidate is one rune's best match for a glyph.
+// candidate is one (rune, system)'s best match for a glyph:
+// in a union profile the same rune in two systems is two
+// candidates, and the winner names its system.
 type candidate struct {
-	r    rune
-	dist float64
+	r      rune
+	dist   float64
+	system string
+	gloss  string
+}
+
+// text is the candidate's word: its template gloss, else the
+// profile gloss, else the rune.
+func (c candidate) text(p *Profile) string {
+	if c.gloss != "" {
+		return c.gloss
+	}
+	return p.gloss(c.r)
 }
 
 func (p *Profile) match(g glyph, allowed map[rune]bool) []candidate {
 	bm := normalise(g)
 	asp := aspect(g.box)
-	best := map[rune]float64{}
+	type key struct {
+		r      rune
+		system string
+	}
+	best := map[key]candidate{}
 	for _, t := range p.templates {
 		if allowed != nil && !allowed[t.Rune] {
 			continue
 		}
 		d := distance(bm, asp, t)
-		if cur, ok := best[t.Rune]; !ok || d < cur {
-			best[t.Rune] = d
+		k := key{t.Rune, t.System}
+		if cur, ok := best[k]; !ok || d < cur.dist {
+			best[k] = candidate{r: t.Rune, dist: d, system: t.System, gloss: t.Gloss}
 		}
 	}
 	out := make([]candidate, 0, len(best))
-	for r, d := range best {
-		out = append(out, candidate{r, d})
+	for _, c := range best {
+		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].dist != out[j].dist {
 			return out[i].dist < out[j].dist
 		}
-		return out[i].r < out[j].r
+		if out[i].r != out[j].r {
+			return out[i].r < out[j].r
+		}
+		return out[i].system < out[j].system
 	})
 	return out
 }
@@ -467,7 +658,7 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		dir = DirectionLTR
 	}
 	vertical := dir == DirectionVertical || dir == DirectionVerticalRTL
-	glyphs := segmentGlyphs(img, area, dir)
+	glyphs := segmentGlyphs(img, area, dir, p.ClusterGlyphs)
 
 	var allowed map[rune]bool
 	if opts != nil && (opts.Charset != "" || opts.Blacklist != "") {
@@ -506,6 +697,25 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 	}
 
 	matched, unknown := 0, 0
+	// System votes (union profiles): confident glyphs vote for
+	// their template's system, weighted by confidence; line and
+	// page language follow the vote, per-word Lang is exact.
+	pageVotes := map[string]float64{}
+	lineVotes := map[string]float64{}
+	voteWinner := func(votes map[string]float64) string {
+		best, bestW := "", 0.0
+		for _, sys := range p.Systems { // union order breaks ties
+			if votes[sys] > bestW {
+				best, bestW = sys, votes[sys]
+			}
+		}
+		for sys, w := range votes {
+			if w > bestW {
+				best, bestW = sys, w
+			}
+		}
+		return best
+	}
 	var lines []Line
 	var cur *Line
 	var word *Word
@@ -518,6 +728,12 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 	flushLine := func() {
 		flushWord()
 		if cur != nil {
+			if p.Union {
+				if w := voteWinner(lineVotes); w != "" {
+					cur.Lang = w
+				}
+			}
+			lineVotes = map[string]float64{}
 			// Word confidence: mean of its chars.
 			for i := range cur.Words {
 				if n := len(cur.Words[i].Chars); n > 0 {
@@ -538,6 +754,11 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		if cur == nil || g.line != prev.line {
 			flushLine()
 			cur = &Line{Direction: dir, Lang: p.Language}
+		}
+		// A glossed glyph is a whole word (logograph): break
+		// before every glyph after the first in the line.
+		if len(p.Gloss) > 0 && word != nil {
+			flushWord()
 		}
 		// Word break on a wide gap along the reading axis.
 		if word != nil && prev != nil && g.line == prev.line && median > 0 {
@@ -564,22 +785,30 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 			}
 			for _, c := range cands[:min(nAlt, len(cands))] {
 				ch.Alternatives = append(ch.Alternatives, Alternative{
-					Text: string(c.r), Score: -c.dist, Confidence: 1 - c.dist,
+					Text: c.text(p), Score: -c.dist, Confidence: 1 - c.dist,
 				})
 			}
 		} else {
-			ch.Text = string(cands[0].r)
+			ch.Text = cands[0].text(p)
 			ch.Confidence = 1 - cands[0].dist
 			matched++
+			if cands[0].system != "" {
+				pageVotes[cands[0].system] += ch.Confidence
+				lineVotes[cands[0].system] += ch.Confidence
+			}
 			rest := cands[1:]
 			for _, c := range rest[:min(nAlt, len(rest))] {
 				ch.Alternatives = append(ch.Alternatives, Alternative{
-					Text: string(c.r), Score: -c.dist, Confidence: 1 - c.dist,
+					Text: c.text(p), Score: -c.dist, Confidence: 1 - c.dist,
 				})
 			}
 		}
 		if word == nil {
-			word = &Word{Box: g.box, Lang: p.Language}
+			lang := p.Language
+			if len(cands) > 0 && cands[0].dist <= unknownDistance && cands[0].system != "" {
+				lang = cands[0].system
+			}
+			word = &Word{Box: g.box, Lang: lang}
 		}
 		word.Text += ch.Text
 		word.Box = word.Box.Union(g.box)
@@ -604,12 +833,34 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		warnings = append(warnings, fmt.Sprintf(
 			"glyph coverage %d/%d matched, %d unknown (□)", matched, len(glyphs), unknown))
 	}
+	pageLang := p.Language
+	if p.Union {
+		if w := voteWinner(pageVotes); w != "" {
+			pageLang = w
+		}
+		// Attribution as text: which systems the confident
+		// glyphs voted for, mixed or not.
+		var parts []string
+		for _, sys := range p.Systems {
+			if pageVotes[sys] > 0 {
+				parts = append(parts, fmt.Sprintf("%s %.1f", sys, pageVotes[sys]))
+			}
+		}
+		if len(parts) > 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"union recogniser over %v: system attribution by confident-glyph vote (%s), detected %s; per-word Lang carries each glyph's system",
+				p.Systems, joinComma(parts), pageLang))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"union recogniser over %v: no glyph matched confidently, system undetected", p.Systems))
+		}
+	}
 	warnings = append(warnings, p.Warnings...)
 
 	page := &Page{
 		Bounds:   img.Bounds(),
 		DPI:      opts.dpi(),
-		Language: p.Language,
+		Language: pageLang,
 		Warnings: warnings,
 	}
 	if len(lines) > 0 {
@@ -619,7 +870,7 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		}
 		page.Regions = []Region{{
 			Kind: RegionText, Box: box, Lines: lines,
-			Lang: p.Language, Order: 0,
+			Lang: pageLang, Order: 0,
 		}}
 	}
 	return page
@@ -627,15 +878,21 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 
 // profileJSON is the versioned on-disk profile format.
 type profileJSON struct {
-	Version   int      `json:"version"`
-	Language  string   `json:"language,omitempty"`
-	Script    string   `json:"script,omitempty"`
-	Direction int      `json:"direction"`
-	Charset   string   `json:"charset"`
-	Warnings  []string `json:"warnings,omitempty"`
+	Version   int               `json:"version"`
+	Language  string            `json:"language,omitempty"`
+	Script    string            `json:"script,omitempty"`
+	Direction int               `json:"direction"`
+	Cluster   bool              `json:"clusterGlyphs,omitempty"`
+	Union     bool              `json:"union,omitempty"`
+	Systems   []string          `json:"systems,omitempty"`
+	Gloss     map[string]string `json:"gloss,omitempty"`
+	Charset   string            `json:"charset"`
+	Warnings  []string          `json:"warnings,omitempty"`
 	Templates []struct {
 		Rune   string   `json:"rune"`
 		Aspect float64  `json:"aspect"`
+		System string   `json:"system,omitempty"`
+		Gloss  string   `json:"gloss,omitempty"`
 		Bitmap []string `json:"bitmap"` // templateSize rows of '0'/'1'
 	} `json:"templates"`
 }
@@ -649,17 +906,30 @@ func (p *Profile) MarshalJSON() ([]byte, error) {
 		Language:  p.Language,
 		Script:    p.Script,
 		Direction: int(p.Direction),
+		Cluster:   p.ClusterGlyphs,
+		Union:     p.Union,
+		Systems:   p.Systems,
 		Charset:   string(p.Charset),
 		Warnings:  p.Warnings,
+	}
+	if len(p.Gloss) > 0 {
+		j.Gloss = map[string]string{}
+		for r, w := range p.Gloss {
+			j.Gloss[string(r)] = w
+		}
 	}
 	for _, t := range p.templates {
 		var entry struct {
 			Rune   string   `json:"rune"`
 			Aspect float64  `json:"aspect"`
+			System string   `json:"system,omitempty"`
+			Gloss  string   `json:"gloss,omitempty"`
 			Bitmap []string `json:"bitmap"`
 		}
 		entry.Rune = string(t.Rune)
 		entry.Aspect = t.Aspect
+		entry.System = t.System
+		entry.Gloss = t.Gloss
 		for y := 0; y < templateSize; y++ {
 			row := make([]byte, templateSize)
 			for x := 0; x < templateSize; x++ {
@@ -687,6 +957,17 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 	}
 	p.Language, p.Script = j.Language, j.Script
 	p.Direction = Direction(j.Direction)
+	p.ClusterGlyphs = j.Cluster
+	p.Union, p.Systems = j.Union, j.Systems
+	p.Gloss = nil
+	for rs, w := range j.Gloss {
+		if r := []rune(rs); len(r) == 1 {
+			if p.Gloss == nil {
+				p.Gloss = map[rune]string{}
+			}
+			p.Gloss[r[0]] = w
+		}
+	}
 	p.Charset = []rune(j.Charset)
 	p.Warnings = j.Warnings
 	p.templates = nil
@@ -695,7 +976,7 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 		if len(rs) != 1 || len(e.Bitmap) != templateSize {
 			return fmt.Errorf("tompouce: malformed profile template for %q", e.Rune)
 		}
-		t := glyphTemplate{Rune: rs[0], Aspect: e.Aspect}
+		t := glyphTemplate{Rune: rs[0], Aspect: e.Aspect, System: e.System, Gloss: e.Gloss}
 		for y, row := range e.Bitmap {
 			if len(row) != templateSize {
 				return fmt.Errorf("tompouce: malformed profile bitmap for %q", e.Rune)

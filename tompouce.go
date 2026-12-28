@@ -355,6 +355,38 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		opts.progress(StageRecognise)
 		return page, nil
 	}
+	// Sitelen routing with no profile supplied: tok-notLatn is
+	// the union recogniser over all sitelen systems, explicit
+	// tok-Qabp (and aliases) restricts to sitelen pona, and
+	// bare tok tries the union and keeps it only when the
+	// glyphs actually match — Toki Pona that is not Latin
+	// letters is sitelen until proven otherwise, and Latin
+	// tok falls through to the Latin plan below.
+	if pack, tentative, ok := o.sitelenPackFor(opts); ok {
+		opts.progress(StageLayout)
+		page := o.readProfile(img, opts, pack.Profile, area)
+		matched, total := 0, 0
+		for _, w := range page.Words() {
+			for _, c := range w.Chars {
+				total++
+				if c.Text != "□" {
+					matched++
+				}
+			}
+		}
+		if !tentative || (total > 0 && matched*2 >= total) {
+			if tentative {
+				page.Warnings = append(page.Warnings,
+					"bare tok with non-Latin glyphs: read by the sitelen union recogniser (tok-notLatn), system attributed per glyph")
+			}
+			if w := o.dictionaryWarning(opts); w != "" {
+				page.Warnings = append(page.Warnings, w)
+			}
+			opts.progress(StageRecognise)
+			return page, nil
+		}
+		// Latin tok: fall through, honestly unread by sitelen.
+	}
 	box, ink := inkBoxIn(img, area)
 	opts.progress(StageLayout)
 	if !ink {
@@ -416,6 +448,35 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	}
 	opts.progress(StageRecognise)
 	return page, nil
+}
+
+// sitelenPackFor picks the bundled sitelen pack a read's
+// language asks for, if any: tok-notLatn union (not
+// tentative), tok-Qabp/aliases sitelen pona only, bare tok
+// union tentative on glyph match. Explicit tok-Qabs/Qabn
+// restrict to systems with no bundled profile yet, so they
+// get no pack and the recipe warning below.
+func (o *OCR) sitelenPackFor(opts *Options) (LanguagePack, bool, bool) {
+	requested := []string{o.language()}
+	if opts != nil && len(opts.Languages) > 0 {
+		requested = opts.Languages
+	}
+	if len(requested) != 1 {
+		return LanguagePack{}, false, false
+	}
+	raw := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(requested[0]), "_", "-"))
+	switch {
+	case raw == "tok-notlatn" || raw == "tok-not-latn":
+		pack, err := SitelenUnionPack()
+		return pack, false, err == nil
+	case raw == "tok":
+		pack, err := SitelenUnionPack()
+		return pack, true, err == nil
+	case canonicalTag(raw) == "tok-qabp":
+		pack, err := SitelenPonaPack()
+		return pack, false, err == nil
+	}
+	return LanguagePack{}, false, false
 }
 
 // Layout finds the page's text lines without recognising them:

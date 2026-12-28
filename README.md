@@ -288,6 +288,54 @@ style/ink/rise evidence, orientation/script detection, quality,
 graphics and multi-language reading are not computed yet and say
 so in their zero values.
 
+## Sitelen Pona support
+
+Toki Pona not in Latin letters is sitelen pona until proven
+otherwise, so the tag forms `tok-Qabp` (canonical provisional
+ISO 15924 private-use code — no ISO code exists for sitelen
+pona; Qabp sits in the CLDR-excluded/safe private-use range
+Qaaq–Qabx, p for pona), `tok-Qaap`, `tok-Qpon`, `tok-Spon`,
+`tok-x-sitelen-pona` (the only strictly valid BCP47 private
+form) and the joke-but-real heuristic `tok-notLatn` all
+resolve to the same Sitelen_Pona plan. The sitelen family:
+`tok-Qabp` sitelen pona (bundled profile, below), `tok-Qabs`
+sitelen sitelen (Jonathan Gabel's system) and `tok-Qabn`
+sitelen nimi (sitelen pona pi jan Mimoku, the author's own
+system) — the latter two are fallback-table entries with the
+reference-sheet recipe, no bundled profile yet. The split in
+three is a suggestion, not a wall: `tok-notLatn` is the union
+recogniser over all three systems at once
+(`SitelenUnionPack`, generic mechanism `UnionProfiles` —
+merged templates tagged by system, per-glyph attribution in
+word `Lang`, line/page language by confident-glyph vote,
+mixed-system pages read per glyph), and bare `tok` tries the
+union and keeps it only when the glyphs actually match, so
+Latin Toki Pona falls through to the Latin plan. Explicit
+`tok-Qabp`/`Qabs`/`Qabn` restrict to one system. Adding
+sitelen sitelen or sitelen nimi later is just adding its
+profile to the union; a synthetic second profile in tests
+proves attribution, mixed pages and restriction today.
+
+`SitelenPonaPack()` (also `PackFor("tok-Qabp")`) bundles a
+reference-sheet profile learned from nasin-nanpa 4.0.2 UCSUR
+(jan Itan, MIT) — 148 word glyphs at UCSUR codepoints
+U+F1900.., each glossed to its Toki Pona word, so reads
+return Latin transcription, never PUA runes — plus a uniform
+148-word dictionary (pu core public domain; sona Linku usage
+weights are CC BY-SA and deliberately not bundled). The
+profile generalises the reference-sheet path: `Reference`
+gains `ClusterGlyphs` (63 of the 148 glyphs are detached
+multi-stroke components that must merge into one logograph)
+and `Gloss` (glyph rune → word; each glossed glyph is its
+own word). Measured (`TestSitelenPonaPackRead`): a synthetic
+two-line page reads back exactly, `toki pona li pona / jan li
+sitelen e lipu □`, coverage 9/10 with the unknown mark
+reported. Honest limits: same-font spaced print; cartouches,
+long pi, stacked/scaled compounds and glyph variants not
+handled; handwriting unproven; tightly-set text can cluster
+neighbouring glyphs together. Provenance and regeneration:
+`profiles/README.md`.
+
 ## Scoring tool
 
 ```
@@ -392,6 +440,9 @@ ink-box line becomes real segmentation before recognition needs it.
   measurement; the tet/tok/eo lists in tests are labelled
   examples, and the shared-spelling simulation is labelled as
   a simulation.
+- `profiles/tok-qabp.json`, `testdata/sitelen-pona-*.png` —
+  sitelen pona profile/chart/page generated from nasin-nanpa
+  4.0.2 UCSUR (jan Itan, MIT); see `profiles/README.md`.
 - Everything else is original code written for this project,
   informed by the public Tesseract / tesseract-wasm / gogosseract
   sources named above. No code was copied from them.

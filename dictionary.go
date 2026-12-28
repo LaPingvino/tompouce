@@ -1020,14 +1020,29 @@ type LanguagePack struct {
 // fallback table: language, script, charset and plan filled
 // in, Dictionary and Profile left for the caller to supply —
 // tompouce does not bundle word lists it has no licence or
-// provenance for. Not-ok when the table has no entry.
+// provenance for. The exception is sitelen pona (tok-Qabp and
+// aliases incl. tok-notLatn), whose bundled profile and
+// dictionary are licence-clean and provenanced
+// (SitelenPonaPack). Not-ok when the table has no entry.
 func PackFor(tag string) (LanguagePack, bool) {
+	// tok-notLatn is the union recogniser over all sitelen
+	// systems, not just sitelen pona.
+	if raw := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-")); raw == "tok-notlatn" || raw == "tok-not-latn" {
+		if pack, err := SitelenUnionPack(); err == nil {
+			return pack, true
+		}
+	}
 	f, ok := LanguageFallback(tag)
 	if !ok {
 		return LanguagePack{}, false
 	}
+	if f.Tag == "tok-qabp" {
+		if pack, err := SitelenPonaPack(); err == nil {
+			return pack, true
+		}
+	}
 	return LanguagePack{
-		Language: strings.ToLower(strings.TrimSpace(tag)),
+		Language: f.Tag,
 		Script:   f.Script,
 		Charset:  f.Charset,
 		Fallback: f,

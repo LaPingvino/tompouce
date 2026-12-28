@@ -173,11 +173,47 @@ type Fallback struct {
 	Note    string   // why these, in one line
 }
 
-// LanguageFallback is the fallback plan for a tag with no model
-// of its own (ModelCode not-ok), if the table knows one.
-func LanguageFallback(tag string) (Fallback, bool) {
+// tagAliases maps alias tags to their canonical fallback-table
+// tag. Sitelen Pona has no ISO 15924 script code, so it collects
+// spellings: tok-Qabp is canonical here (Qaaa-Qabx private use,
+// CLDR-excluded/safe subrange, p for pona); tok-Qaap is the
+// prettier private-use form (CLDR-reserved), tok-Qpon a readable
+// coinage and tok-Spon the would-be assigned form — both
+// script-subtag-shaped but unregistered; tok-x-sitelen-pona and
+// tok-x-qpon are valid BCP 47 private use, the form seen in the
+// wild; tok-notLatn is Joop's joke as a real heuristic — Toki
+// Pona not in Latin letters is sitelen pona until proven
+// otherwise (variant-shaped, unregistered, not strict BCP 47).
+// It is ambiguous between the sitelen systems, so it is the
+// union recogniser over all three (SitelenUnionPack); the
+// split tok-Qabp/Qabs/Qabn is a suggestion, explicit tags
+// restrict to one system.
+var tagAliases = map[string]string{
+	"tok-qaap":           "tok-qabp",
+	"tok-qpon":           "tok-qabp",
+	"tok-spon":           "tok-qabp",
+	"tok-x-sitelen-pona": "tok-qabp",
+	"tok-x-qpon":         "tok-qabp",
+	"tok-x-spon":         "tok-qabp",
+	"tok-notlatn":        "tok-qabp",
+	"tok-not-latn":       "tok-qabp",
+}
+
+// canonicalTag normalises a tag for table lookup: lower-case,
+// underscores to hyphens, aliases to their canonical tag.
+func canonicalTag(tag string) string {
 	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"))
-	f, ok := fallbacks[key]
+	if canon, ok := tagAliases[key]; ok {
+		return canon
+	}
+	return key
+}
+
+// LanguageFallback is the fallback plan for a tag with no model
+// of its own (ModelCode not-ok), if the table knows one. Alias
+// tags (tok-notLatn, tok-Qaap, ...) return the canonical plan.
+func LanguageFallback(tag string) (Fallback, bool) {
+	f, ok := fallbacks[canonicalTag(tag)]
 	return f, ok
 }
 
@@ -262,7 +298,11 @@ var fallbacks = func() map[string]Fallback {
 		{"mn-mong", "Mongolian", []string{}, "",
 			"Traditional Mongolian: no script model exists; vertical text — provide a reference sheet (Learn) for best-effort template matching"},
 		{"tok-qabp", "Sitelen_Pona", []string{}, "",
-			"Sitelen Pona logographs: no ISO 15924 code exists; Qabp is our provisional private-use code (in Qaaa-Qabx and CLDR-excluded/safe Qaaq-Qabx, p for pona; Qaap/Qpon/Spon accepted as aliases) — provide a reference sheet (Learn) plus the Toki Pona dictionary, one glyph per word"},
+			"Sitelen Pona logographs: no ISO 15924 code exists; Qabp is our provisional private-use code (in Qaaa-Qabx and CLDR-excluded/safe Qaaq-Qabx, p for pona; Qaap/Qpon/Spon accepted as aliases) — bundled reference profile plus the Toki Pona dictionary (SitelenPonaPack), one glyph per word"},
+		{"tok-qabs", "Sitelen_Sitelen", []string{}, "",
+			"Sitelen Sitelen (Jonathan Gabel's logographic Toki Pona system): no ISO 15924 code exists; Qabs is our provisional private-use code (CLDR-excluded/safe Qaaq-Qabx, s for sitelen) — no bundled profile yet, provide a reference sheet (Learn) plus the Toki Pona dictionary; joins the tok-notLatn union recogniser when a profile exists"},
+		{"tok-qabn", "Sitelen_Nimi", []string{}, "",
+			"Sitelen Nimi (sitelen pona pi jan Mimoku, Joop's own system): no ISO 15924 code exists; Qabn is our provisional private-use code (CLDR-excluded/safe Qaaq-Qabx, n for nimi) — no bundled profile yet, the author can provide a reference sheet (Learn) plus the Toki Pona dictionary; joins the tok-notLatn union recogniser when a profile exists"},
 	}
 	m := make(map[string]Fallback, len(table))
 	for _, f := range table {
@@ -335,6 +375,9 @@ var scriptNames = map[string]string{
 	// x-sitelen-pona is the form seen in the wild.
 	"qaap": "Sitelen_Pona", "qabp": "Sitelen_Pona",
 	"qpon": "Sitelen_Pona", "spon": "Sitelen_Pona",
+	// The sitelen family: Qabp sitelen pona, Qabs sitelen
+	// sitelen, Qabn sitelen nimi (jan Mimoku's system).
+	"qabs": "Sitelen_Sitelen", "qabn": "Sitelen_Nimi",
 }
 
 // scriptNeighbours are close language models to try after a
@@ -360,6 +403,13 @@ var scriptNeighbours = map[string][]string{
 // with no models: known script, no reader.
 func HeuristicFallback(tag string) (Fallback, bool) {
 	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"))
+	if canon, ok := tagAliases[key]; ok {
+		// Alias tags (tok-notLatn above all) are heuristics
+		// themselves; their plan is the canonical table entry.
+		if f, ok := fallbacks[canon]; ok {
+			return f, true
+		}
+	}
 	parts := strings.Split(key, "-")
 	for _, p := range parts[1:] {
 		script, ok := scriptNames[p]
