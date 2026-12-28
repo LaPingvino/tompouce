@@ -421,18 +421,21 @@ func TestAutoLanguageBestEffort(t *testing.T) {
 			t.Errorf("Language %q: warnings = %v, want baseline + undetected-language caveats", lang, page.Warnings)
 		}
 	}
-	// An explicit language is recorded as used, with only the
-	// baseline warning; an unknown explicit language is still not
-	// an error by itself.
+	// An explicit language is recorded as used; an unsupported
+	// one is still not an error, and its fallback plan is named
+	// in the warnings.
 	page, err := tompouce.New().Read(ctx, img, &tompouce.Options{Languages: []string{"tet"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Language != "tet" || len(page.Warnings) != 1 {
+	if page.Language != "tet" || len(page.Warnings) != 2 {
 		t.Errorf("explicit tet: language %q warnings %v", page.Language, page.Warnings)
 	}
 	if !strings.Contains(page.Warnings[0], "nonsense baseline") {
 		t.Errorf("baseline warning missing: %v", page.Warnings)
+	}
+	if len(page.Warnings) > 1 && !strings.Contains(page.Warnings[1], "script/Latin") {
+		t.Errorf("fallback warning should name the plan: %v", page.Warnings)
 	}
 }
 
@@ -443,11 +446,101 @@ func TestScriptModelFallback(t *testing.T) {
 	if code, ok := tompouce.ResolveModel("pt-BR", "Latin"); !ok || code != "por" {
 		t.Errorf("pt-BR+Latin = %q, %v; language model must win", code, ok)
 	}
-	if _, ok := tompouce.ResolveModel("tet", ""); ok {
-		t.Errorf("tet with no script must report not-ok")
+	// The fallback table knows Tetum's script, so detection is
+	// not needed for a best-effort model.
+	if code, ok := tompouce.ResolveModel("tet", ""); !ok || code != "script/Latin" {
+		t.Errorf("tet alone = %q, %v; want script/Latin from the fallback table", code, ok)
+	}
+	if _, ok := tompouce.ResolveModel("xx", ""); ok {
+		t.Errorf("unknown tag with no script must report not-ok")
+	}
+	if code, ok := tompouce.ResolveModel("xx", "Latin"); !ok || code != "script/Latin" {
+		t.Errorf("unknown tag + Latin = %q, %v; want script/Latin", code, ok)
+	}
+	if _, ok := tompouce.ResolveModel("mn-Mong", "Mongolian"); ok {
+		t.Errorf("mn-Mong has no reader; best effort must not invent one")
 	}
 	if code, ok := tompouce.ScriptModelCode("cyrillic"); !ok || code != "script/Cyrillic" {
 		t.Errorf("ScriptModelCode(cyrillic) = %q, %v", code, ok)
+	}
+	if code, ok := tompouce.ScriptModelCode("Korean"); !ok || code != "script/Hangul" {
+		t.Errorf("ScriptModelCode(Korean) = %q, %v; want script/Hangul", code, ok)
+	}
+}
+
+func TestFallbackTable(t *testing.T) {
+	for _, tag := range []string{"tet", "tok", "io", "hi-Latn", "zh-Latn", "iu", "mn-Mong"} {
+		if _, ok := tompouce.LanguageFallback(tag); !ok {
+			t.Errorf("no fallback entry for %q", tag)
+		}
+	}
+	if f, _ := tompouce.LanguageFallback("tok"); f.Charset == "" {
+		t.Errorf("tok fallback should carry its 14-letter charset")
+	}
+	// Table invariants: no entry shadows a real language model,
+	// every model named is a known language or script model, and
+	// every script named resolves (except Mongolian, which has
+	// no script model and says so with empty Models).
+	for _, f := range tompouce.Fallbacks() {
+		if _, ok := tompouce.ModelCode(f.Tag); ok {
+			t.Errorf("fallback %q shadows a real language model", f.Tag)
+		}
+		if f.Note == "" {
+			t.Errorf("fallback %q has no note", f.Tag)
+		}
+		for _, m := range f.Models {
+			if _, ok := tompouce.ModelCode(m); ok {
+				continue
+			}
+			if _, ok := tompouce.ScriptModelCode(m[len("script/"):]); len(m) > 7 && m[:7] == "script/" && ok {
+				continue
+			}
+			t.Errorf("fallback %q names unknown model %q", f.Tag, m)
+		}
+		if len(f.Models) > 0 {
+			if _, ok := tompouce.ScriptModelCode(f.Script); !ok {
+				t.Errorf("fallback %q script %q does not resolve", f.Tag, f.Script)
+			}
+		}
+	}
+}
+
+func TestHeuristicAndManualFallback(t *testing.T) {
+	// Heuristics: a script subtag names the script to rely on.
+	if f, ok := tompouce.HeuristicFallback("xx-Cyrl"); !ok || f.Script != "Cyrillic" ||
+		len(f.Models) == 0 || f.Models[0] != "script/Cyrillic" {
+		t.Errorf("xx-Cyrl heuristic = %+v, %v", f, ok)
+	}
+	if code, ok := tompouce.ResolveModel("yy-Latn", ""); !ok || code != "script/Latin" {
+		t.Errorf("yy-Latn resolve = %q, %v; want script/Latin by heuristic", code, ok)
+	}
+	if _, ok := tompouce.HeuristicFallback("xx"); ok {
+		t.Errorf("bare unknown tag gives heuristics nothing; want not-ok")
+	}
+	if f, ok := tompouce.HeuristicFallback("zz-Mong"); !ok || len(f.Models) != 0 {
+		t.Errorf("zz-Mong heuristic = %+v, %v; want known script, no reader", f, ok)
+	}
+	// Manual configuration beats table and heuristics, per
+	// reader and per read.
+	o := &tompouce.OCR{Fallbacks: map[string]tompouce.Fallback{
+		"tet": {Script: "Latin", Models: []string{"por"}, Note: "house choice"},
+	}}
+	if code, ok := o.ResolveModelFor("tet", ""); !ok || code != "por" {
+		t.Errorf("manual tet = %q, %v; want por", code, ok)
+	}
+	img := fixture(t)
+	page, err := o.Read(context.Background(), img, &tompouce.Options{
+		Languages: []string{"tet"},
+		Fallbacks: map[string]tompouce.Fallback{
+			"tet": {Script: "Latin", Models: []string{"ind"}, Note: "this read only"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(page.Warnings, " ")
+	if !strings.Contains(joined, "ind") || strings.Contains(joined, "por") {
+		t.Errorf("per-read manual fallback should win in warnings: %v", page.Warnings)
 	}
 }
 

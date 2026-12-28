@@ -127,10 +127,23 @@ by itself — errors are for no/empty image, an explicitly supplied
 bad model, invalid options. `Page.Language` reports what was
 actually used or detected (`""` = unknown), regions/lines/words
 carry their own `Lang`, and a page may contain regions read with
-different models. When no language model fits, script models are
-the fallback (`ResolveModel`: language model first, then
-`script/Latin` and friends — spellings provisional, unverified
-against a local tessdata checkout). Uncertainty surfaces as text
+different models. When no language model fits, the fallback
+table (`LanguageFallback`/`Fallbacks`, `ResolveModel` ladder:
+own model → fallback entry → detected script) says which script
+to rely on and which models to try in order, with the reason:
+Tetum → `script/Latin`, then `ind`, `por`; Toki Pona →
+`script/Latin` plus its 14-letter charset, which does more than
+any model; Ido → `epo`; romanisations (`hi-Latn`, `zh-Latn`
+pinyin via `script/Vietnamese` for tone marks, …); Inuktitut →
+`script/Canadian_Aboriginal`; traditional Mongolian → honest
+not-ok, no script model exists. Script codes are tessdata_fast's
+full verified list (Korean is `script/Hangul`). Beyond the
+table, heuristics derive a plan from a tag's script subtag
+(`xx-Cyrl` → `script/Cyrillic` plus close neighbours), and
+manual configuration overrides both: `OCR.Fallbacks` per reader,
+`Options.Fallbacks` per read, for a house orthography or a
+local language. Precedence: own model → manual → table →
+heuristic → detected script. Uncertainty surfaces as text
 in `Page.Warnings` — undetected language, script fallback, music
 located but not read — never silent, never colour-only. The
 baseline warns that it is the nonsense baseline and, under auto,

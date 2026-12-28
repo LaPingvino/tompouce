@@ -26,8 +26,13 @@ func ModelCode(tag string) (string, bool) {
 	}
 	// A bare language subtag of a known tag: "pt" as "pt-BR",
 	// "zh" as "zh-Hans". Only where the table has one obvious
-	// reading; script variants above win first.
+	// reading; script variants above win first, and a script
+	// subtag the table does not know ("zh-Latn" pinyin) must not
+	// bare-resolve to the usual script's model.
 	if i := strings.IndexByte(key, '-'); i > 0 {
+		if isScriptSubtag(key[i+1:]) {
+			return "", false
+		}
 		if code, ok := bareLanguage[key[:i]]; ok {
 			return code, true
 		}
@@ -58,7 +63,21 @@ var modelCodes = map[string]string{
 	"zh-hant": "chi_tra",
 	"af":      "afr",
 	"fa":      "fas",
-	// "tet" and "tok": no traineddata known, deliberately absent.
+	// Beyond Accolade's languages, codes verified against the
+	// tessdata_fast language list (tesseract(1)).
+	"am": "amh", "as": "asm", "az": "aze", "az-cyrl": "aze_cyrl",
+	"be": "bel", "bn": "ben", "bo": "bod", "bs": "bos", "ca": "cat",
+	"ceb": "ceb", "cs": "ces", "cy": "cym", "da": "dan",
+	"fil": "fil", "is": "isl", "km": "khm", "ky": "kir",
+	"la": "lat", "lb": "ltz", "lo": "lao", "lt": "lit", "lv": "lav",
+	"mi": "mri", "mk": "mkd", "ml": "mal", "mn": "mon", "mr": "mar",
+	"ms": "msa", "mt": "mlt", "my": "mya", "ne": "nep", "oc": "oci",
+	"or": "ori", "pa": "pan", "pl": "pol", "ps": "pus", "qu": "que",
+	"ro": "ron", "sa": "san", "sd": "snd", "si": "sin", "sk": "slk",
+	"sl": "slv", "sq": "sqi", "sr": "srp", "sr-latn": "srp_latn",
+	"su": "sun", "te": "tel", "ti": "tir", "tr": "tur", "uz-cyrl": "uzb_cyrl",
+	// "tet" and "tok": no traineddata known, deliberately absent;
+	// see the fallback table below.
 }
 
 // bareLanguage resolves tags whose region/script was not specified.
@@ -78,47 +97,332 @@ var knownModelCodes = func() map[string]bool {
 // ScriptModelCode resolves a script name ("Latin", "Cyrillic",
 // "Arabic", "Devanagari", "Hebrew", "HanS", "HanT", ...) to the
 // Tesseract script traineddata for it ("script/Latin", ...).
-// Script models are the best-effort fallback when a page's language
-// is unknown or has no language model: read the script, surface the
-// caveat in Page.Warnings, never error and never silently pretend
-// it was English.
+// Script models are the best-effort fallback when a page's
+// language is unknown or has no language model: read the script,
+// surface the caveat in Page.Warnings, never error and never
+// silently pretend it was English.
 //
-// The code spellings follow tessdata's script/ naming as best we
-// know; they are not verified against a local tessdata checkout
-// yet, so treat the table as provisional until a script model is
-// actually loaded in a tracing slice.
+// The table is tessdata_fast's full script list (tesseract(1),
+// verified 2026-12-28), plus common aliases: Korean is Hangul,
+// Odia is Oriya, Ge'ez is Ethiopic. Note there is no Mongolian
+// (traditional), Coptic or Gothic script model.
 func ScriptModelCode(script string) (string, bool) {
-	code, ok := scriptModelCodes[strings.ToLower(strings.TrimSpace(script))]
+	key := strings.ToLower(strings.TrimSpace(script))
+	key = strings.ReplaceAll(key, " ", "_")
+	code, ok := scriptModelCodes[key]
 	return code, ok
 }
 
 var scriptModelCodes = map[string]string{
-	"latin":      "script/Latin",
-	"cyrillic":   "script/Cyrillic",
-	"arabic":     "script/Arabic",
-	"devanagari": "script/Devanagari",
-	"hebrew":     "script/Hebrew",
-	"hans":       "script/HanS",
-	"hant":       "script/HanT",
-	"greek":      "script/Greek",
-	"armenian":   "script/Armenian",
-	"georgian":   "script/Georgian",
-	"bengali":    "script/Bengali",
-	"tamil":      "script/Tamil",
-	"thai":       "script/Thai",
-	"japanese":   "script/Japanese",
-	"korean":     "script/Korean",
+	"arabic":              "script/Arabic",
+	"armenian":            "script/Armenian",
+	"bengali":             "script/Bengali",
+	"canadian_aboriginal": "script/Canadian_Aboriginal",
+	"cherokee":            "script/Cherokee",
+	"cyrillic":            "script/Cyrillic",
+	"devanagari":          "script/Devanagari",
+	"ethiopic":            "script/Ethiopic",
+	"fraktur":             "script/Fraktur",
+	"georgian":            "script/Georgian",
+	"greek":               "script/Greek",
+	"gujarati":            "script/Gujarati",
+	"gurmukhi":            "script/Gurmukhi",
+	"hans":                "script/HanS",
+	"hans_vert":           "script/HanS_vert",
+	"hant":                "script/HanT",
+	"hant_vert":           "script/HanT_vert",
+	"hangul":              "script/Hangul",
+	"hangul_vert":         "script/Hangul_vert",
+	"hebrew":              "script/Hebrew",
+	"japanese":            "script/Japanese",
+	"japanese_vert":       "script/Japanese_vert",
+	"kannada":             "script/Kannada",
+	"khmer":               "script/Khmer",
+	"lao":                 "script/Lao",
+	"latin":               "script/Latin",
+	"malayalam":           "script/Malayalam",
+	"myanmar":             "script/Myanmar",
+	"oriya":               "script/Oriya",
+	"sinhala":             "script/Sinhala",
+	"syriac":              "script/Syriac",
+	"tamil":               "script/Tamil",
+	"telugu":              "script/Telugu",
+	"thaana":              "script/Thaana",
+	"thai":                "script/Thai",
+	"tibetan":             "script/Tibetan",
+	"vietnamese":          "script/Vietnamese",
+	// Aliases.
+	"korean": "script/Hangul",
+	"odia":   "script/Oriya",
+	"geez":   "script/Ethiopic",
+	"ge'ez":  "script/Ethiopic",
 }
 
+// Fallback is the best-effort plan for a language with no
+// traineddata of its own: the script it is written in, the models
+// to try in order (closest language and/or script model), an
+// optional charset restriction that does more than any model
+// choice, and why. Reading with a fallback is always surfaced in
+// Page.Warnings; it is never presented as reading the language
+// itself.
+type Fallback struct {
+	Tag     string   // BCP 47 tag, lower-case ("tet", "hi-latn")
+	Script  string   // its usual script ("Latin")
+	Models  []string // traineddata codes, best first; empty: no reader known
+	Charset string   // suggested Options.Charset, "" none
+	Note    string   // why these, in one line
+}
+
+// LanguageFallback is the fallback plan for a tag with no model
+// of its own (ModelCode not-ok), if the table knows one.
+func LanguageFallback(tag string) (Fallback, bool) {
+	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"))
+	f, ok := fallbacks[key]
+	return f, ok
+}
+
+// Fallbacks is the whole fallback table, in table order, for
+// callers that show what best-effort reading will do before it
+// does it.
+func Fallbacks() []Fallback {
+	out := make([]Fallback, 0, len(fallbackOrder))
+	for _, tag := range fallbackOrder {
+		out = append(out, fallbacks[tag])
+	}
+	return out
+}
+
+var fallbackOrder []string
+
+var fallbacks = func() map[string]Fallback {
+	table := []Fallback{
+		// Accolade's two unsupported languages first.
+		{"tet", "Latin", []string{"script/Latin", "ind", "por"}, "",
+			"Tetum: Latin orthography, Malay and Portuguese loanwords; script model first so no dictionary pulls it to Indonesian"},
+		{"tok", "Latin", []string{"script/Latin", "ind"}, "aeijklmnopstuw",
+			"Toki Pona: 14 letters, no capitals or diacritics; the charset restriction is the real model"},
+		// Constructed and creole languages.
+		{"io", "Latin", []string{"epo", "script/Latin"}, "",
+			"Ido: Esperanto's sibling, same letters, diacritic-free spelling"},
+		{"ia", "Latin", []string{"spa", "ita", "script/Latin"}, "",
+			"Interlingua: Romance vocabulary and orthography"},
+		{"ie", "Latin", []string{"script/Latin", "deu"}, "",
+			"Interlingue (Occidental): Latin letters, some diacritics"},
+		{"vo", "Latin", []string{"script/Latin", "deu"}, "",
+			"Volapük: ä ö ü among Latin letters"},
+		{"tlh", "Latin", []string{"script/Latin"}, "",
+			"Klingon: Latin letters, apostrophes, meaningful capitals"},
+		{"tpi", "Latin", []string{"eng", "script/Latin"}, "",
+			"Tok Pisin: English-based creole, phonetic spelling"},
+		{"pcm", "Latin", []string{"eng", "script/Latin"}, "",
+			"Nigerian Pidgin: English-based, Latin letters"},
+		{"hat", "Latin", []string{"fra", "script/Latin"}, "",
+			"Haitian Creole: French-based, phonetic Latin orthography"},
+		{"pap", "Latin", []string{"spa", "nld", "script/Latin"}, "",
+			"Papiamento: Spanish/Portuguese/Dutch layers, Latin letters"},
+		{"ch", "Latin", []string{"spa", "script/Latin"}, "",
+			"Chamorro: Spanish loans, Latin letters with å"},
+		{"haw", "Latin", []string{"script/Latin"}, "aehiklmnopuwāēīōūʻ",
+			"Hawaiian: tiny alphabet plus kahakō and ʻokina"},
+		{"sm", "Latin", []string{"script/Latin"}, "",
+			"Samoan: Latin letters, macrons"},
+		{"to", "Latin", []string{"script/Latin"}, "",
+			"Tongan: Latin letters, macrons, fakauʻa"},
+		// Latin-script variants of languages whose model is
+		// another script: romanisation is its own reading task.
+		{"hi-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Hindi in Latin letters (Hinglish), not Devanagari"},
+		{"ur-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Urdu in Latin letters (Roman Urdu)"},
+		{"fa-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Persian in Latin letters (Finglish)"},
+		{"ar-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Arabic in Latin letters (Arabizi, digits for letters)"},
+		{"ru-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Russian transliterated to Latin letters"},
+		{"el-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Greek transliterated (Greeklish)"},
+		{"zh-latn", "Latin", []string{"script/Vietnamese", "script/Latin"}, "",
+			"Pinyin: tone marks are the hard part; the Vietnamese script model knows stacked diacritics"},
+		{"ja-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Rōmaji: Latin letters, macrons for long vowels"},
+		{"ko-latn", "Latin", []string{"script/Latin", "eng"}, "",
+			"Korean romanised to Latin letters"},
+		{"kk-latn", "Latin", []string{"script/Latin", "tur"}, "",
+			"Kazakh in its Latin orthography, not the Cyrillic model"},
+		// Other scripts with no language model.
+		{"iu", "Canadian_Aboriginal", []string{"script/Canadian_Aboriginal"}, "",
+			"Inuktitut syllabics: script model only"},
+		{"arc", "Syriac", []string{"script/Syriac"}, "",
+			"Aramaic in Syriac script"},
+		{"lad", "Hebrew", []string{"heb", "script/Hebrew"}, "",
+			"Ladino: Hebrew letters (Latin Ladino reads as spa)"},
+		{"cop", "Greek", []string{"script/Greek"}, "",
+			"Coptic: no script model; Greek is the closest letterforms, several letters will miss"},
+		{"mn-mong", "Mongolian", []string{}, "",
+			"Traditional Mongolian: no script model exists; vertical text, honest not-ok until traced"},
+	}
+	m := make(map[string]Fallback, len(table))
+	for _, f := range table {
+		m[f.Tag] = f
+		fallbackOrder = append(fallbackOrder, f.Tag)
+	}
+	return m
+}()
+
 // ResolveModel picks the model for a language tag and/or detected
-// script: the language model when one exists, else the script
-// model, else not-ok. This is the best-effort ladder behind
-// Language "auto": "tet" with Latin script resolves to
-// script/Latin; "tet" with no script known resolves to nothing,
-// honestly.
+// script, best-effort ladder: the language's own model, else its
+// fallback table entry's first model, else the detected script's
+// model, else not-ok. "tet" resolves to script/Latin with or
+// without detection; an unknown tag with Latin detected resolves
+// to script/Latin; an unknown tag with nothing detected resolves
+// to nothing, honestly. A fallback with no models (mn-Mong)
+// reports not-ok: best effort does not invent a reader.
 func ResolveModel(tag, script string) (string, bool) {
 	if code, ok := ModelCode(tag); ok {
 		return code, true
+	}
+	if f, ok := LanguageFallback(tag); ok && len(f.Models) > 0 {
+		return f.Models[0], true
+	}
+	if f, ok := HeuristicFallback(tag); ok && len(f.Models) > 0 {
+		return f.Models[0], true
+	}
+	return ScriptModelCode(script)
+}
+
+// isScriptSubtag reports whether s starts with a BCP 47 script
+// subtag: four letters ("latn", "cyrl", "hans").
+func isScriptSubtag(s string) bool {
+	if i := strings.IndexByte(s, '-'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) != 4 {
+		return false
+	}
+	for _, r := range s {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// scriptNames maps BCP 47 / ISO 15924 script subtags to the
+// script names ScriptModelCode knows. Mongolian and Coptic map
+// to names with no script model, so heuristics can say so.
+var scriptNames = map[string]string{
+	"latn": "Latin", "cyrl": "Cyrillic", "arab": "Arabic",
+	"deva": "Devanagari", "hebr": "Hebrew", "hans": "HanS",
+	"hant": "HanT", "grek": "Greek", "armn": "Armenian",
+	"geor": "Georgian", "beng": "Bengali", "taml": "Tamil",
+	"thai": "Thai", "jpan": "Japanese", "kore": "Hangul",
+	"hang": "Hangul", "ethi": "Ethiopic", "cher": "Cherokee",
+	"cans": "Canadian_Aboriginal", "syrc": "Syriac",
+	"mong": "Mongolian", "copt": "Coptic", "gujr": "Gujarati",
+	"guru": "Gurmukhi", "knda": "Kannada", "khmr": "Khmer",
+	"laoo": "Lao", "mlym": "Malayalam", "mymr": "Myanmar",
+	"orya": "Oriya", "sinh": "Sinhala", "telu": "Telugu",
+	"thaa": "Thaana", "tibt": "Tibetan",
+}
+
+// scriptNeighbours are close language models to try after a
+// script model, by script: the languages a dictionary bias is
+// least likely to hurt, or most likely to help.
+var scriptNeighbours = map[string][]string{
+	"Latin":      {"eng"},
+	"Cyrillic":   {"rus"},
+	"Arabic":     {"ara", "fas", "urd"},
+	"Devanagari": {"hin", "mar", "nep"},
+	"Hebrew":     {"heb"},
+	"Greek":      {"script/Greek"},
+	"Ethiopic":   {"amh"},
+}
+
+// HeuristicFallback derives a fallback plan from the tag itself
+// when the table has no entry: a script subtag ("xx-Cyrl",
+// "yy-Latn") names the script to rely on, so the plan is that
+// script's model plus close language neighbours. A tag with no
+// script subtag and no table entry gives heuristics nothing to
+// work with and reports not-ok — detection (Detect) is the
+// other route. Mongolian/Coptic script subtags report a plan
+// with no models: known script, no reader.
+func HeuristicFallback(tag string) (Fallback, bool) {
+	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"))
+	parts := strings.Split(key, "-")
+	for _, p := range parts[1:] {
+		script, ok := scriptNames[p]
+		if !ok {
+			continue
+		}
+		f := Fallback{Tag: key, Script: script,
+			Note: "heuristic: script subtag " + p + " names the script to rely on"}
+		if code, ok := ScriptModelCode(script); ok {
+			f.Models = append(f.Models, code)
+			for _, n := range scriptNeighbours[script] {
+				if n != code {
+					f.Models = append(f.Models, n)
+				}
+			}
+		} else {
+			f.Note = "heuristic: " + script + " script has no script model; no reader known"
+		}
+		return f, true
+	}
+	return Fallback{}, false
+}
+
+// FallbackFor is this reader's fallback plan for a tag, in
+// precedence order: manually configured on the reader
+// (OCR.Fallbacks), the built-in table, then heuristics from the
+// tag. Manual configuration is how a caller who knows better —
+// a house orthography, a local language, a model they trained —
+// overrides every guess here.
+func (o *OCR) FallbackFor(tag string) (Fallback, bool) {
+	return o.fallbackFor(tag, nil)
+}
+
+// fallbackFor is FallbackFor with a read's manual configuration
+// (Options.Fallbacks) ahead of the reader's.
+func (o *OCR) fallbackFor(tag string, opts *Options) (Fallback, bool) {
+	key := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"))
+	for _, manual := range []map[string]Fallback{opts.fallbacks(), o.manualFallbacks()} {
+		if f, ok := manual[key]; ok {
+			if f.Tag == "" {
+				f.Tag = key
+			}
+			return f, true
+		}
+	}
+	if f, ok := LanguageFallback(tag); ok {
+		return f, true
+	}
+	return HeuristicFallback(tag)
+}
+
+func (o *OCR) manualFallbacks() map[string]Fallback {
+	if o == nil {
+		return nil
+	}
+	return o.Fallbacks
+}
+
+func (opts *Options) fallbacks() map[string]Fallback {
+	if opts == nil {
+		return nil
+	}
+	return opts.Fallbacks
+}
+
+// ResolveModelFor is ResolveModel with this reader's manual
+// fallback configuration in the ladder: own model, manual or
+// table or heuristic fallback, detected script.
+func (o *OCR) ResolveModelFor(tag, script string) (string, bool) {
+	if code, ok := ModelCode(tag); ok {
+		return code, true
+	}
+	if f, ok := o.FallbackFor(tag); ok && len(f.Models) > 0 {
+		return f.Models[0], true
 	}
 	return ScriptModelCode(script)
 }

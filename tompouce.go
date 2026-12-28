@@ -60,6 +60,13 @@ type OCR struct {
 	// It is hashed into Info.ModelHash either way, so cache keys
 	// already distinguish models.
 	TrainingData []byte
+	// Fallbacks is manual fallback configuration: BCP 47 tag
+	// (lower-case) to the plan to use for a language with no
+	// model of its own, overriding the built-in table and
+	// heuristics (FallbackFor). For a house orthography, a local
+	// language, a model the caller trained. Options.Fallbacks
+	// overrides this per read.
+	Fallbacks map[string]Fallback
 
 	mu sync.Mutex
 }
@@ -198,6 +205,10 @@ type Options struct {
 	// through for tracing parity. Unknown keys are an error
 	// (ErrUnknownVariable); the baseline knows none.
 	Variables map[string]string
+	// Fallbacks is manual fallback configuration for this read
+	// only, overriding OCR.Fallbacks, the built-in table and
+	// heuristics: BCP 47 tag (lower-case) to plan.
+	Fallbacks map[string]Fallback
 }
 
 func (opts *Options) validate(bounds image.Rectangle) error {
@@ -305,6 +316,17 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	warnings := []string{"tompouce nonsense baseline: no model was read, the text is a placeholder"}
 	if lang == "" {
 		warnings = append(warnings, "language not detected (auto): baseline does not detect, Page.Language is unknown")
+	}
+	for _, l := range explicit {
+		if _, ok := ModelCode(l); ok {
+			continue
+		}
+		if f, ok := o.fallbackFor(l, opts); ok && len(f.Models) > 0 {
+			warnings = append(warnings, "no "+l+" model: best-effort fallback is "+
+				strings.Join(f.Models, ", ")+" ("+f.Note+")")
+		} else {
+			warnings = append(warnings, "no "+l+" model and no fallback known: best effort has no reader for it")
+		}
 	}
 	page := &Page{
 		Bounds:   img.Bounds(),
