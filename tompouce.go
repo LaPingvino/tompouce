@@ -56,9 +56,9 @@ type OCR struct {
 	Language string
 	// TrainingData is the model's .traineddata. Nil will mean the
 	// built-in English model once one is embedded; for now it is
-	// accepted and ignored — the nonsense engine reads no model.
-	// It is hashed into Info.ModelHash either way, so cache keys
-	// already distinguish models.
+	// parsed (container, charset, recoder, network spec — see
+	// InspectModel) and hashed into Info, but not run: the
+	// nonsense engine reads no model yet.
 	TrainingData []byte
 	// Fallbacks is manual fallback configuration: BCP 47 tag
 	// (lower-case) to the plan to use for a language with no
@@ -89,10 +89,16 @@ type Info struct {
 	// ModelHash is the sha256 hex of TrainingData, "" when no model
 	// data was supplied.
 	ModelHash string
-	// Charset is the model's character set, nil while unknown. It
-	// stays nil until traineddata parsing lands; tompouce does not
-	// fake a charset.
+	// Charset is the model's character set, nil while unknown:
+	// from the reference Profile when one is set (that is what
+	// Read uses), else from parsing TrainingData's unicharset.
+	// A TrainingData that does not parse leaves it nil; Info
+	// never panics and never fakes a charset. InspectModel is
+	// the path that reports the parse error.
 	Charset []rune
+	// ModelVersion is the traineddata version component, ""
+	// when no parseable model was supplied.
+	ModelVersion string
 }
 
 // Info is this reader's engine and model description.
@@ -109,6 +115,12 @@ func (o *OCR) Info() Info {
 	if o.TrainingData != nil {
 		sum := sha256.Sum256(o.TrainingData)
 		info.ModelHash = hex.EncodeToString(sum[:])
+		if model, err := InspectModel(o.TrainingData); err == nil {
+			info.ModelVersion = model.Version
+			if info.Charset == nil {
+				info.Charset = model.Charset
+			}
+		}
 	}
 	return info
 }

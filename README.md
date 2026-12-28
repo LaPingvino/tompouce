@@ -72,8 +72,10 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
 - `HOCR(ctx, img)`, `HOCRAt(ctx, img, dpi)`, `Text(ctx, img)`,
   `Close(ctx)` — same signatures as `ocrwasm.OCR`, satisfying
   InQuire pdfread's `OCR` and `ResolutionOCR` shapes.
-- `TrainingData` is accepted and ignored for now (nil will mean a
-  built-in English model later); it is hashed into `Info` already.
+- `TrainingData` is parsed for real (container, charset, recoder,
+  network spec; nil will mean a built-in English model later) and
+  hashed into `Info`; the weights are not run yet.
+  `InspectModel(data)` returns the summary.
 
 **Native (past the border):**
 
@@ -109,8 +111,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   `zh-Hans`→`chi_sim`, `he`→`heb`, `eo`→`epo`, …), honest not-ok
   for languages with no model (Tetum, Toki Pona), never a silent
   English fallback. Tesseract codes pass through.
-- `Info()` — name, version, language, model sha256, charset (nil
-  while unknown, never faked). Cache keys should include it.
+- `Info()` — name, version, language, model sha256, model version,
+  charset (from the profile, else the parsed model; nil while
+  unknown, never faked). Cache keys should include it.
 - `Layout(ctx, img, opts)` — lines with boxes, no text claimed.
 - `Detect(ctx, img)` — orientation/script/language before reading;
   `DetectOrientation` is its subset. Honest zero from the baseline.
@@ -198,7 +201,7 @@ labelled as exactly that.
 
 Stubbed vs real: the surface, validation, ink-box layout, hOCR
 rendering, language-code resolution, reference-sheet template
-matching and scoring are real. Trained-model recognition,
+matching, traineddata parsing and scoring are real. Trained-model recognition,
 style/ink/rise evidence, orientation/script detection, quality,
 graphics and multi-language reading are not computed yet and say
 so in their zero values.
@@ -209,6 +212,7 @@ so in their zero values.
 go run ./cmd/tompouce testdata/page.png            # hOCR out
 go run ./cmd/tompouce -text testdata/page.png      # plain text
 go run ./cmd/tompouce -score testdata/oracle.txt result.hocr
+go run ./cmd/tompouce -inspect testdata/eng.traineddata
 ```
 
 The scorer (`internal/score`) reports word precision/recall/F1
@@ -220,10 +224,27 @@ The scorer (`internal/score`) reports word precision/recall/F1
 Each step replaces nonsense with traced behaviour and raises the
 ratchet floor in the same change:
 
-1. **Traineddata parsing** — read the model container, charset and
-   network spec; `Info.Charset` becomes real.
-2. **Feature extraction** — image to the LSTM's input features,
-   checked against the oracle's behaviour on fixtures.
+1. **Traineddata parsing** — done. The eng tessdata_fast model
+   (4,113,088 bytes, version `4.00.00alpha:eng:synth20170629`)
+   holds seven components: `lstm` 401,636 bytes, the three LSTM
+   dawgs (system dawg 3,694,794 — most of the file, not the
+   network), `lstm-unicharset` 6,360, `lstm-recoder` 1,012 and
+   `version` 30. The unicharset has 112 entries (NULL, Joined,
+   |Broken|0|1 plus 109 producible runes; no space entry — Joined
+   carries that role). The recoder maps all 112 ids to single
+   codes 0, 110, 110, 1..109, so the network has 111 outputs with
+   CTC blank 110; the spec's own `O1c1` class number is ignored
+   upstream, the recoder is the truth. Network spec verbatim:
+   `[1,36,0,1Ct3,3,16Mp3,3Lfys48Lfx96Lrx96Lfx192O1c1]` — 36px-high
+   variable-width greyscale in, tanh conv 3×3×16, maxpool 3×3,
+   y-summarizing LSTM 48, forward/reverse/forward LSTMs
+   96/96/192, CTC output. Training flags 65: int8-quantized
+   weights plus recoding. `InspectModel` / `-inspect` report all
+   of it; `Info.Charset` is real. The parser also reads the fas
+   and legacy osd system models unchanged.
+2. **Feature extraction** — next: image to the LSTM's input
+   features (36px-high line strips), checked against the
+   oracle's behaviour on fixtures.
 3. **LSTM inference** — the network forward pass in pure Go.
 4. **CTC / beam decoding** — greedy first for hOCR parity, then
    beam search with `Alternatives`, `Bias` and `Lexicon` live.
@@ -238,6 +259,16 @@ ink-box line becomes real segmentation before recognition needs it.
 - `testdata/oracle.hocr`, `testdata/oracle.txt` — ocrwasm oracle
   output on that page, generated 2026-12-28; oracle output, not
   ground truth.
+- `testdata/eng.traineddata` — the English tessdata_fast model
+  (Apache-2.0), copied unchanged from Lexington's `ocrwasm`
+  package, which embeds it; identical bytes to the system
+  tessdata copy. See `testdata/README.md` for the hash. It is a
+  test fixture, not embedded in the package (yet).
+- Traineddata format knowledge comes from the public Tesseract
+  sources: `src/ccutil/tessdatamanager.h/.cpp` (container and
+  component enum), `src/lstm/lstmrecognizer.cpp` (recognizer
+  serialization order), `src/ccutil/unicharcompress.h` (recoder),
+  and the VGSL spec documentation (network spec syntax).
 - Everything else is original code written for this project,
   informed by the public Tesseract / tesseract-wasm / gogosseract
   sources named above. No code was copied from them.
