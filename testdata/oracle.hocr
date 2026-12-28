@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+  <title>hOCR text</title>
+  <meta http-equiv="Content-Type" content="text/html;charset=utf-8"/>
+  <meta name='ocr-system' content='tesseract 5.3.0' />
+  <meta name='ocr-capabilities' content='ocr_page ocr_carea ocr_par ocr_line ocrx_word ocrp_wconf' />
+</head>
+<body>
+    <div class='ocr_page' id='page_1' title='image "unknown"; bbox 0 0 850 1100; ppageno 0; scan_res 70 70'>
+   <div class='ocr_carea' id='block_1_1' title="bbox 113 119 119 129">
+    <p class='ocr_par' id='par_1_1' lang='eng' title="bbox 113 119 119 129">
+     <span class='ocr_line' id='line_1_1' title="bbox 113 119 119 129; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_1' title='bbox 113 119 119 129; x_wconf 95'>1</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_2' title="bbox 155 119 640 165">
+    <p class='ocr_par' id='par_1_2' lang='eng' title="bbox 155 119 640 165">
+     <span class='ocr_line' id='line_1_2' title="bbox 155 119 403 130; baseline 0 -1; x_size 21.25; x_descenders 5.5; x_ascenders 5.25">
+      <span class='ocrx_word' id='word_1_2' title='bbox 155 119 190 129; x_wconf 96'>INT.</span>
+      <span class='ocrx_word' id='word_1_3' title='bbox 204 119 263 130; x_wconf 96'>OFFICE</span>
+      <span class='ocrx_word' id='word_1_4' title='bbox 275 119 343 130; x_wconf 93'>KITCHEN</span>
+      <span class='ocrx_word' id='word_1_5' title='bbox 355 123 363 125; x_wconf 73'>-</span>
+      <span class='ocrx_word' id='word_1_6' title='bbox 375 119 403 129; x_wconf 96'>DAY</span>
+     </span>
+     <span class='ocr_line' id='line_1_3' title="bbox 155 151 640 165; baseline 0 -3; x_size 21.25; x_descenders 5.5; x_ascenders 5.25">
+      <span class='ocrx_word' id='word_1_7' title='bbox 155 152 163 162; x_wconf 96'>A</span>
+      <span class='ocrx_word' id='word_1_8' title='bbox 175 151 243 162; x_wconf 96'>biscuit</span>
+      <span class='ocrx_word' id='word_1_9' title='bbox 255 151 282 162; x_wconf 96'>tin</span>
+      <span class='ocrx_word' id='word_1_10' title='bbox 295 154 312 162; x_wconf 96'>on</span>
+      <span class='ocrx_word' id='word_1_11' title='bbox 325 151 353 162; x_wconf 96'>the</span>
+      <span class='ocrx_word' id='word_1_12' title='bbox 365 152 440 162; x_wconf 96'>counter.</span>
+      <span class='ocrx_word' id='word_1_13' title='bbox 455 152 493 162; x_wconf 96'>ANNA</span>
+      <span class='ocrx_word' id='word_1_14' title='bbox 506 151 551 165; x_wconf 95'>(30s)</span>
+      <span class='ocrx_word' id='word_1_15' title='bbox 565 154 602 165; x_wconf 96'>eyes</span>
+      <span class='ocrx_word' id='word_1_16' title='bbox 615 151 640 162; x_wconf 94'>it.</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_3' title="bbox 255 185 413 212">
+    <p class='ocr_par' id='par_1_3' lang='eng' title="bbox 255 185 413 212">
+     <span class='ocr_line' id='line_1_4' title="bbox 375 185 413 195; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_17' title='bbox 375 185 413 195; x_wconf 96'>ANNA</span>
+     </span>
+     <span class='ocr_line' id='line_1_5' title="bbox 255 201 390 212; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_18' title='bbox 255 202 293 212; x_wconf 94'>Just</span>
+      <span class='ocrx_word' id='word_1_19' title='bbox 305 204 333 212; x_wconf 96'>one</span>
+      <span class='ocrx_word' id='word_1_20' title='bbox 345 201 390 212; x_wconf 96'>left.</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_4' title="bbox 617 235 742 245">
+    <p class='ocr_par' id='par_1_4' lang='eng' title="bbox 617 235 742 245">
+     <span class='ocr_line' id='line_1_6' title="bbox 617 235 742 245; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_21' title='bbox 617 235 665 245; x_wconf 95'>SMASH</span>
+      <span class='ocrx_word' id='word_1_22' title='bbox 677 235 705 245; x_wconf 95'>CUT</span>
+      <span class='ocrx_word' id='word_1_23' title='bbox 717 235 742 245; x_wconf 96'>TO:</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_5' title="bbox 396 268 503 278">
+    <p class='ocr_par' id='par_1_5' lang='eng' title="bbox 396 268 503 278">
+     <span class='ocr_line' id='line_1_7' title="bbox 396 268 503 278; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_24' title='bbox 396 268 433 278; x_wconf 96'>MAIN</span>
+      <span class='ocrx_word' id='word_1_25' title='bbox 446 268 503 278; x_wconf 96'>TITLES</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_6' title="bbox 155 317 720 363">
+    <p class='ocr_par' id='par_1_6' lang='eng' title="bbox 155 317 720 363">
+     <span class='ocr_line' id='line_1_8' title="bbox 155 317 493 328; baseline 0.003 -1; x_size 13.188406; x_descenders 3.1884058; x_ascenders 3.3333335">
+      <span class='ocrx_word' id='word_1_26' title='bbox 155 317 190 327; x_wconf 91'>INT.</span>
+      <span class='ocrx_word' id='word_1_27' title='bbox 204 317 293 328; x_wconf 86'>OPEN-PLAN</span>
+      <span class='ocrx_word' id='word_1_28' title='bbox 304 317 363 328; x_wconf 93'>OFFICE</span>
+      <span class='ocrx_word' id='word_1_29' title='bbox 375 321 383 323; x_wconf 85'>-</span>
+      <span class='ocrx_word' id='word_1_30' title='bbox 395 317 493 328; x_wconf 96'>CONTINUOUS</span>
+     </span>
+     <span class='ocr_line' id='line_1_9' title="bbox 155 349 720 363; baseline 0 -3; x_size 22.75; x_descenders 5.5; x_ascenders 5.75">
+      <span class='ocrx_word' id='word_1_31' title='bbox 155 350 193 360; x_wconf 95'>BRAM</span>
+      <span class='ocrx_word' id='word_1_32' title='bbox 206 349 251 363; x_wconf 91'>(40s)</span>
+      <span class='ocrx_word' id='word_1_33' title='bbox 264 349 322 360; x_wconf 96'>wheels</span>
+      <span class='ocrx_word' id='word_1_34' title='bbox 335 349 362 360; x_wconf 96'>his</span>
+      <span class='ocrx_word' id='word_1_35' title='bbox 375 349 422 360; x_wconf 96'>chair</span>
+      <span class='ocrx_word' id='word_1_36' title='bbox 435 350 480 363; x_wconf 96'>past,</span>
+      <span class='ocrx_word' id='word_1_37' title='bbox 495 352 502 360; x_wconf 95'>a</span>
+      <span class='ocrx_word' id='word_1_38' title='bbox 515 349 583 360; x_wconf 96'>biscuit</span>
+      <span class='ocrx_word' id='word_1_39' title='bbox 595 349 612 360; x_wconf 95'>in</span>
+      <span class='ocrx_word' id='word_1_40' title='bbox 625 349 652 360; x_wconf 95'>his</span>
+      <span class='ocrx_word' id='word_1_41' title='bbox 665 349 720 360; x_wconf 96'>mouth.</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_7' title="bbox 205 383 593 410">
+    <p class='ocr_par' id='par_1_7' lang='eng' title="bbox 205 383 593 410">
+     <span class='ocr_line' id='line_1_10' title="bbox 255 383 593 393; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_42' title='bbox 255 383 293 393; x_wconf 96'>ANNA</span>
+      <span class='ocrx_word' id='word_1_43' title='bbox 555 383 593 393; x_wconf 96'>BRAM</span>
+     </span>
+     <span class='ocr_line' id='line_1_11' title="bbox 205 399 560 410; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_44' title='bbox 205 400 232 410; x_wconf 96'>You</span>
+      <span class='ocrx_word' id='word_1_45' title='bbox 245 399 310 410; x_wconf 95'>didn&#39;t.</span>
+      <span class='ocrx_word' id='word_1_46' title='bbox 505 400 512 410; x_wconf 95'>I</span>
+      <span class='ocrx_word' id='word_1_47' title='bbox 525 399 560 410; x_wconf 92'>did.</span>
+     </span>
+    </p>
+   </div>
+   <div class='ocr_carea' id='block_1_8' title="bbox 382 433 518 443">
+    <p class='ocr_par' id='par_1_8' lang='eng' title="bbox 382 433 518 443">
+     <span class='ocr_line' id='line_1_12' title="bbox 382 433 518 443; baseline 0 0; x_size 20; x_descenders 5; x_ascenders 5">
+      <span class='ocrx_word' id='word_1_48' title='bbox 382 433 409 443; x_wconf 96'>END</span>
+      <span class='ocrx_word' id='word_1_49' title='bbox 420 433 438 443; x_wconf 96'>OF</span>
+      <span class='ocrx_word' id='word_1_50' title='bbox 451 433 479 443; x_wconf 96'>ACT</span>
+      <span class='ocrx_word' id='word_1_51' title='bbox 490 433 518 443; x_wconf 96'>ONE</span>
+     </span>
+    </p>
+   </div>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,502 @@
+package tompouce
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"strings"
+	"sync"
+)
+
+// Version identifies this engine build. Bump it whenever output for
+// the same input and model can change: OCR caches should key on
+// Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
+// way Accolade keys its cache on engine, version and language.
+const Version = "0.1.0-nonsense"
+
+// Sentinel errors. Only errors actually returned live here; model
+// parsing failures will add their own when traineddata parsing lands.
+var (
+	// ErrNoImage is returned for a nil or empty image.
+	ErrNoImage = errors.New("tompouce: no image")
+	// ErrInvalidOptions is returned for options that cannot mean
+	// anything (an unknown SegmentMode, an empty language name).
+	ErrInvalidOptions = errors.New("tompouce: invalid options")
+	// ErrUnknownVariable is returned for an Options.Variables key
+	// this engine does not know. Variables are exact configuration,
+	// so silently ignoring one would silently change semantics;
+	// hint-like options (Bias, Lexicon, Alternatives) degrade
+	// gracefully instead. The nonsense baseline knows no variables,
+	// so it rejects them all.
+	ErrUnknownVariable = errors.New("tompouce: unknown variable")
+)
+
+// OCR is a tompouce reader. Its border mirrors Lexington's ocrwasm
+// exactly — same fields, same methods — so it can swap in where
+// ocrwasm sits today; Read and friends are the native surface past
+// that border. One OCR is safe for concurrent use: calls serialise
+// on a mutex (the baseline reads one image at a time, like
+// ocrwasm), and Close is idempotent with reopen-on-use.
+//
+// The engine behind it is currently the nonsense baseline: it accepts
+// a model and ignores it, and says so. Tracing slices replace the
+// insides without changing this surface.
+type OCR struct {
+	// Language is the model's language as a BCP 47 tag ("en",
+	// "pt-BR", "eo"); ModelCode resolves it to a traineddata
+	// code. Tesseract codes ("eng") are also accepted.
+	// "" and "auto" (canonical: "auto") mean language-agnostic
+	// best-effort: detect, choose the closest model (script
+	// model as fallback), read. Unknown language is never an
+	// error by itself.
+	Language string
+	// TrainingData is the model's .traineddata. Nil will mean the
+	// built-in English model once one is embedded; for now it is
+	// accepted and ignored — the nonsense engine reads no model.
+	// It is hashed into Info.ModelHash either way, so cache keys
+	// already distinguish models.
+	TrainingData []byte
+
+	mu sync.Mutex
+}
+
+// New is a reader with the built-in (eventually English) model.
+func New() *OCR { return &OCR{} }
+
+// Info describes the engine and model, for cache keys and about boxes.
+type Info struct {
+	Name string
+	// Version is the tompouce Version constant.
+	Version string
+	// Language is the model's BCP 47 tag, "auto" if none was named.
+	Language string
+	// ModelHash is the sha256 hex of TrainingData, "" when no model
+	// data was supplied.
+	ModelHash string
+	// Charset is the model's character set, nil while unknown. It
+	// stays nil until traineddata parsing lands; tompouce does not
+	// fake a charset.
+	Charset []rune
+}
+
+// Info is this reader's engine and model description.
+func (o *OCR) Info() Info {
+	info := Info{Name: "tompouce", Version: Version, Language: o.language()}
+	if o.TrainingData != nil {
+		sum := sha256.Sum256(o.TrainingData)
+		info.ModelHash = hex.EncodeToString(sum[:])
+	}
+	return info
+}
+
+func (o *OCR) language() string {
+	if o.Language == "" {
+		return "auto"
+	}
+	return o.Language
+}
+
+// SegmentMode is how the page is segmented before recognition,
+// Tesseract's page segmentation modes in typed form.
+type SegmentMode int
+
+const (
+	// SegmentAuto segments the page automatically (the default).
+	SegmentAuto SegmentMode = iota
+	// SegmentSingleBlock treats the page as one block of text.
+	SegmentSingleBlock
+	// SegmentSingleLine treats the page as one text line.
+	SegmentSingleLine
+	// SegmentSingleWord treats the page as one word.
+	SegmentSingleWord
+	// SegmentSparse finds text wherever it is, in no assumed order.
+	SegmentSparse
+)
+
+func (m SegmentMode) valid() bool {
+	return m >= SegmentAuto && m <= SegmentSparse
+}
+
+// Stage is a phase of reading a page, reported through Options.Progress.
+type Stage int
+
+const (
+	StagePreprocess Stage = iota
+	StageLayout
+	StageRecognise
+)
+
+func (s Stage) String() string {
+	switch s {
+	case StagePreprocess:
+		return "preprocess"
+	case StageLayout:
+		return "layout"
+	case StageRecognise:
+		return "recognise"
+	}
+	return fmt.Sprintf("stage(%d)", int(s))
+}
+
+// Bias is a grammar or lexicon hook for beam decoding: given the
+// text decoded so far on a line and a candidate next rune, it returns
+// a log-space bonus added to that path's score. Screenplay grammar
+// implements its closed sets this way (after "INT. ... -", DAY and
+// NIGHT get a bonus; elsewhere nothing does). The nonsense baseline
+// cannot use it yet and ignores it.
+type Bias func(prefix string, next rune) float64
+
+// Options tunes one Read. The zero value is the default read.
+// Hint-like options (Alternatives, Charset, Blacklist, Bias, Lexicon,
+// Languages beyond the first) are accepted by the nonsense baseline
+// and ignored, honestly: it computes none of what they ask for.
+// Variables are exact configuration and are rejected while unknown.
+type Options struct {
+	// DPI is the image's resolution in pixels per inch, 0 if unknown.
+	DPI float64
+	// Region restricts the read to this rectangle of the image,
+	// for re-reading an uncertain area at higher DPI, in another
+	// language, or with a narrower charset, without re-reading
+	// the page. Empty means the whole page. Results are always
+	// in full-image coordinates. A region outside the image is
+	// an error.
+	Region image.Rectangle
+	// Languages are the BCP 47 languages to read, in preference
+	// order; empty means the reader's Language, and "auto" (or
+	// empty) means detect-and-best-effort. More than one is the
+	// mixed-language page case: regions may be read with
+	// different models and tagged per region. Designed for now,
+	// built later: the baseline records an explicit request,
+	// detects nothing under auto, and reads none of them.
+	Languages []string
+	// Alternatives is how many alternative readings per word are
+	// wanted: 0 for none, >0 for a top-n / beam width request.
+	Alternatives int
+	// Charset whitelists runes the decoder may emit; "" is the
+	// model's own set.
+	Charset string
+	// Blacklist forbids runes the decoder may not emit.
+	Blacklist string
+	// Segment is the segmentation mode; SegmentAuto by default.
+	Segment SegmentMode
+	// Bias is a grammar hook for decoding; nil for none.
+	Bias Bias
+	// Lexicon is the document's known vocabulary — names, terms,
+	// glossary — biasing decoding towards these words. It
+	// composes with Bias: during beam decoding a candidate word
+	// in the lexicon earns a bonus, and Bias adds its per-rune
+	// grammar bonus on top; neither overrides the image evidence,
+	// both only break near-ties. The baseline ignores both.
+	Lexicon []string
+	// Progress, if set, is called as stages complete, in order.
+	Progress func(stage Stage, done, total int)
+	// Variables are Tesseract configuration variables, passed
+	// through for tracing parity. Unknown keys are an error
+	// (ErrUnknownVariable); the baseline knows none.
+	Variables map[string]string
+}
+
+func (opts *Options) validate(bounds image.Rectangle) error {
+	if opts == nil {
+		return nil
+	}
+	if !opts.Segment.valid() {
+		return fmt.Errorf("%w: segment mode %d", ErrInvalidOptions, int(opts.Segment))
+	}
+	for _, lang := range opts.Languages {
+		if strings.TrimSpace(lang) == "" {
+			return fmt.Errorf("%w: empty language name", ErrInvalidOptions)
+		}
+	}
+	if !opts.Region.Empty() && !opts.Region.In(bounds) {
+		return fmt.Errorf("%w: region %v outside image %v", ErrInvalidOptions, opts.Region, bounds)
+	}
+	for k := range opts.Variables {
+		return fmt.Errorf("%w: %q", ErrUnknownVariable, k)
+	}
+	return nil
+}
+
+func (opts *Options) dpi() float64 {
+	if opts == nil {
+		return 0
+	}
+	return opts.DPI
+}
+
+func (opts *Options) progress(stage Stage) {
+	if opts != nil && opts.Progress != nil {
+		opts.Progress(stage, 1, 1)
+	}
+}
+
+// Detection is what Detect learns about a page before reading it:
+// orientation, script and language, so a caller can choose a model
+// (via ModelCode) before committing to a read.
+type Detection struct {
+	// Degrees is the clockwise rotation needed to read the page:
+	// 0, 90, 180 or 270.
+	Degrees int
+	// Script is the detected script ("Latin", "Arabic", ...),
+	// "" while unknown.
+	Script string
+	// Language is the detected BCP 47 language tag, "" while
+	// unknown.
+	Language string
+	// Confidence is 0..1; 0 means no confidence is claimed.
+	Confidence float64
+}
+
+// Orientation is a page's detected orientation and script, the
+// subset of Detection that layout consumers ask for.
+type Orientation struct {
+	Degrees    int
+	Script     string
+	Confidence float64
+}
+
+// Read recognises img and returns the structured Page. This is the
+// main entry; HOCR, HOCRAt and Text are renderings of its result.
+//
+// Baseline honesty: the nonsense engine finds the ink bounding box,
+// puts one word — "tompouce", confidence 0, no alternatives, no
+// chars — over it (or a default box on a blank page), and reports
+// the progress stages in order. Nothing is recognised.
+func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkImage(img); err != nil {
+		return nil, err
+	}
+	if err := opts.validate(img.Bounds()); err != nil {
+		return nil, err
+	}
+	opts.progress(StagePreprocess)
+	area := img.Bounds()
+	if opts != nil && !opts.Region.Empty() {
+		area = opts.Region
+	}
+	box, ink := inkBoxIn(img, area)
+	opts.progress(StageLayout)
+	if !ink {
+		box = defaultBox(area)
+	}
+	lang := ""
+	var explicit []string
+	requested := []string{o.language()}
+	if opts != nil && len(opts.Languages) > 0 {
+		requested = opts.Languages
+	}
+	for _, l := range requested {
+		if !strings.EqualFold(l, "auto") {
+			explicit = append(explicit, l)
+		}
+	}
+	if len(explicit) > 0 {
+		lang = strings.Join(explicit, "+")
+	}
+	warnings := []string{"tompouce nonsense baseline: no model was read, the text is a placeholder"}
+	if lang == "" {
+		warnings = append(warnings, "language not detected (auto): baseline does not detect, Page.Language is unknown")
+	}
+	page := &Page{
+		Bounds:   img.Bounds(),
+		DPI:      opts.dpi(),
+		Language: lang,
+		Warnings: warnings,
+		Regions: []Region{{
+			Kind:  RegionText,
+			Box:   box,
+			Order: 0,
+			Lines: []Line{{
+				Box:  box,
+				Size: float64(box.Dy()),
+				Words: []Word{{
+					Text: "tompouce",
+					Box:  box,
+					// Confidence 0, Alternatives nil, Chars
+					// nil, style/ink/rise zero: nothing
+					// computed, nothing claimed.
+				}},
+			}},
+		}},
+	}
+	opts.progress(StageRecognise)
+	return page, nil
+}
+
+// Layout finds the page's text lines without recognising them:
+// lines with boxes and sizes, Words nil — no text claimed. The
+// baseline returns the one ink-box line it computes, or no lines
+// for a blank page.
+func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Line, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkImage(img); err != nil {
+		return nil, err
+	}
+	if err := opts.validate(img.Bounds()); err != nil {
+		return nil, err
+	}
+	opts.progress(StagePreprocess)
+	area := img.Bounds()
+	if opts != nil && !opts.Region.Empty() {
+		area = opts.Region
+	}
+	box, ink := inkBoxIn(img, area)
+	opts.progress(StageLayout)
+	if !ink {
+		return nil, nil
+	}
+	return []Line{{Box: box, Size: float64(box.Dy())}}, nil
+}
+
+// Detect reports the page's orientation, script and language, so a
+// caller can choose a model before reading. The intended flow is
+// detect, choose model(s) — language model if known, script model
+// as fallback (ResolveModel) — then read, possibly different models
+// per region on a mixed page. The baseline computes
+// none of it and returns the honest zero: 0 degrees, script and
+// language "", confidence 0.
+func (o *OCR) Detect(ctx context.Context, img image.Image) (Detection, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Detection{}, err
+	}
+	if err := checkImage(img); err != nil {
+		return Detection{}, err
+	}
+	return Detection{}, nil
+}
+
+// DetectOrientation is Detect's orientation subset.
+func (o *OCR) DetectOrientation(ctx context.Context, img image.Image) (Orientation, error) {
+	d, err := o.Detect(ctx, img)
+	if err != nil {
+		return Orientation{}, err
+	}
+	return Orientation{Degrees: d.Degrees, Script: d.Script, Confidence: d.Confidence}, nil
+}
+
+// HOCR is the image's text as hOCR: each word with its box.
+// It mirrors ocrwasm.OCR.HOCR exactly.
+func (o *OCR) HOCR(ctx context.Context, img image.Image) (string, error) {
+	return o.HOCRAt(ctx, img, 0)
+}
+
+// HOCRAt is HOCR of an image of dpi pixels per inch (0: not known).
+// It mirrors ocrwasm.OCR.HOCRAt exactly.
+func (o *OCR) HOCRAt(ctx context.Context, img image.Image, dpi float64) (string, error) {
+	page, err := o.Read(ctx, img, &Options{DPI: dpi})
+	if err != nil {
+		return "", err
+	}
+	return page.HOCR(), nil
+}
+
+// Text is the image's text. It mirrors ocrwasm.OCR.Text exactly.
+func (o *OCR) Text(ctx context.Context, img image.Image) (string, error) {
+	page, err := o.Read(ctx, img, nil)
+	if err != nil {
+		return "", err
+	}
+	return page.Text(), nil
+}
+
+// Close frees the reader's resources. It is idempotent, and the
+// reader reopens on next use — the same contract as ocrwasm, whose
+// Close drops the WASM engine and whose next read restarts it. The
+// baseline holds nothing, so Close only checks the context.
+func (o *OCR) Close(ctx context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return ctx.Err()
+}
+
+func checkImage(img image.Image) error {
+	if img == nil || img.Bounds().Empty() {
+		return ErrNoImage
+	}
+	return nil
+}
+
+// inkBoxIn is the bounding box of the ink inside area: pixels
+// darker than mid-grey and not transparent. The second result is
+// false when the area is blank.
+func inkBoxIn(img image.Image, area image.Rectangle) (image.Rectangle, bool) {
+	b := area.Intersect(img.Bounds())
+	box := image.Rectangle{}
+	found := false
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if !isInk(img.At(x, y)) {
+				continue
+			}
+			if !found {
+				box = image.Rect(x, y, x+1, y+1)
+				found = true
+			} else {
+				box = box.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return box, found
+}
+
+func isInk(c color.Color) bool {
+	r, g, bl, a := c.RGBA()
+	if a == 0 {
+		return false
+	}
+	// Luminance in 16-bit space; ink is darker than mid-grey.
+	// Un-premultiply roughly by comparing against alpha.
+	lum := (299*uint32(r) + 587*uint32(g) + 114*uint32(bl)) / 1000
+	return lum*2 < uint32(a)
+}
+
+// defaultBox is where the nonsense word sits on a blank page: a
+// modest box at the top-left margin, inside the page.
+func defaultBox(b image.Rectangle) image.Rectangle {
+	w := min(200, b.Dx())
+	h := min(40, b.Dy())
+	return image.Rect(b.Min.X, b.Min.Y, b.Min.X+w, b.Min.Y+h)
+}
+
+// Crop is the part of img inside r, clamped to the image, for
+// handing a region's pixels to another reader — a RegionMusic to
+// milfolhas, say — while keeping full-page coordinates: the
+// result's Bounds are the clamped rectangle, so boxes found in the
+// crop are already page boxes. Nil img or a rectangle with no
+// overlap gives an empty image.
+func Crop(img image.Image, r image.Rectangle) image.Image {
+	if img == nil {
+		return image.NewRGBA(image.Rectangle{})
+	}
+	r = r.Intersect(img.Bounds())
+	if r.Empty() {
+		return image.NewRGBA(image.Rectangle{})
+	}
+	if sub, ok := img.(interface {
+		SubImage(image.Rectangle) image.Image
+	}); ok {
+		return sub.SubImage(r)
+	}
+	out := image.NewRGBA(r)
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			out.Set(x, y, img.At(x, y))
+		}
+	}
+	return out
+}
