@@ -469,7 +469,7 @@ func TestScriptModelFallback(t *testing.T) {
 }
 
 func TestFallbackTable(t *testing.T) {
-	for _, tag := range []string{"tet", "tok", "io", "hi-Latn", "zh-Latn", "iu", "mn-Mong", "tok-Qaap"} {
+	for _, tag := range []string{"tet", "tok", "io", "hi-Latn", "zh-Latn", "iu", "mn-Mong", "tok-Qabp"} {
 		if _, ok := tompouce.LanguageFallback(tag); !ok {
 			t.Errorf("no fallback entry for %q", tag)
 		}

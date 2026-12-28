@@ -261,8 +261,8 @@ var fallbacks = func() map[string]Fallback {
 			"Coptic: no script model; Greek is the closest letterforms, several letters will miss — or provide a reference sheet (Learn)"},
 		{"mn-mong", "Mongolian", []string{}, "",
 			"Traditional Mongolian: no script model exists; vertical text — provide a reference sheet (Learn) for best-effort template matching"},
-		{"tok-qaap", "Sitelen_Pona", []string{}, "",
-			"Sitelen Pona logographs: no ISO 15924 code exists; Qaap is our provisional private-use code (in Qaaa-Qabx, p for pona; CLDR reserves Qaaa-Qaap, so Qabp/Qpon/Spon accepted as aliases) — provide a reference sheet (Learn) plus the Toki Pona dictionary, one glyph per word"},
+		{"tok-qabp", "Sitelen_Pona", []string{}, "",
+			"Sitelen Pona logographs: no ISO 15924 code exists; Qabp is our provisional private-use code (in Qaaa-Qabx and CLDR-excluded/safe Qaaq-Qabx, p for pona; Qaap/Qpon/Spon accepted as aliases) — provide a reference sheet (Learn) plus the Toki Pona dictionary, one glyph per word"},
 	}
 	m := make(map[string]Fallback, len(table))
 	for _, f := range table {
@@ -327,9 +327,10 @@ var scriptNames = map[string]string{
 	"orya": "Oriya", "sinh": "Sinhala", "telu": "Telugu",
 	"thaa": "Thaana", "tibt": "Tibetan",
 	// Provisional private codes, no ISO 15924 assignment, for
-	// Sitelen Pona: Qaap canonical here (Joop's pick, in the
-	// Qaaa-Qabx private-use range, p for pona; CLDR reserves
-	// Qaaa-Qaap), Qabp the CLDR-excluded/safe fit, Qpon Joop's
+	// Sitelen Pona: Qabp canonical here (Joop's pick, in the
+	// Qaaa-Qabx private-use range and CLDR-excluded/safe
+	// Qaaq-Qabx, p for pona), Qaap prettier but CLDR-reserved,
+	// Qpon Joop's
 	// readable coinage, Spon the would-be assigned form;
 	// x-sitelen-pona is the form seen in the wild.
 	"qaap": "Sitelen_Pona", "qabp": "Sitelen_Pona",
