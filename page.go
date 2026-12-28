@@ -24,13 +24,12 @@
 // classified as evidence, not read — notation belongs to milfolhas,
 // the sibling music-OCR project, via Crop.
 //
-// Current state: a deliberately nonsensical baseline engine. It talks
-// the border protocol, emits structurally valid hOCR, and reads
-// nothing. Every evidence field it does not compute is left at its
-// zero value, which always means unknown / not computed. It exists so
-// the API, the scorer and the progress ratchet are in place before
-// tracing starts; every tracing slice must raise the measured score.
-// Do not mistake the baseline for a reader.
+// Current state: with a supplied LSTM model, Read runs the real
+// engine (forward pass + CTC greedy) on a single line; full-page
+// layout is not built yet, so pages and model-less reads get a
+// deliberately nonsensical baseline that says so in Warnings.
+// Every evidence field not computed is left at its zero value,
+// which always means unknown / not computed.
 package tompouce
 
 import (

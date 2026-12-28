@@ -53,9 +53,12 @@ package traineddata
 // Scales are stored as written in the file. Upstream writes
 // in-memory scale * INT8_MAX, where in-memory scale is
 // max_abs_weight / INT8_MAX^2 (the extra factor because int8
-// inputs also carry INT8_MAX), so the file scale of a row is
-// about max_abs/127 and the dequantized weight is
-// int8 * file_scale / 127. Matrix.Weight applies exactly that.
+// inputs also carry INT8_MAX in the int accumulation), so the
+// file scale of a row is about max_abs/127 and the float
+// weight is int8 * file_scale. Matrix.Weight applies exactly
+// that. (An earlier slice divided by 127 once more; inference
+// on the eng fixture proved that 127x too small — constant
+// bias-only output — and int8*file_scale reads the page.)
 
 import (
 	"encoding/binary"
@@ -100,7 +103,7 @@ func (m *Matrix) Weight(row, col int) float64 {
 	}
 	i := row*m.Cols + col
 	if m.Int8 != nil {
-		return float64(m.Int8[i]) * m.Scales[row] / 127
+		return float64(m.Int8[i]) * m.Scales[row]
 	}
 	return m.Floats[i]
 }

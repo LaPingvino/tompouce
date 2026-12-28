@@ -27,14 +27,27 @@ same hOCR out, no WASM blob, no install. The minimum already buys
 multilingual hOCR everywhere the host ships (desktop, web, Plan 9);
 the upside is a decoder that can take a grammar bias.
 
-## Current state: nonsense baseline, measured
+## Current state: real engine reads lines, layout next
 
-This first slice is the border, a deliberately nonsensical engine,
-and the measurement harness — no tracing yet. The engine finds the
-ink bounding box and puts one word, `tompouce`, confidence 0, over
-it. It reads nothing and claims nothing: no alternatives, no
-characters, no orientation, no charset. It exists so the API and the
-progress ratchet are real before the hard part starts.
+With a supplied LSTM traineddata model, `Read` runs the real
+engine — feature extraction, forward pass, CTC greedy decode —
+on one line: an `Options.Region` crop, or a line-shaped whole
+image. Words carry char boxes and softmax confidences;
+alternatives are nil (greedy computed none). Full-page layout
+is not built yet, so a page (or no model) still gets the
+deliberately nonsensical baseline: ink bounding box, one word
+`tompouce`, confidence 0, and a warning saying so. Nothing is
+faked in either path.
+
+Line-level measurement (2026-12-28): the oracle's 12 line
+boxes on the fixture page, padded as a layout crop pads
+(4px sides, 8px top/bottom), read by eng + greedy:
+**10 of 12 lines exact**, CER 0.076 overall — all 19 edits in
+the two dual-dialogue lines, where one oracle box spans two
+columns (`ANNA BRAM` reads with garble between the columns
+until layout splits them). The ten single-column lines are
+exact, `(30s)` and `(40s)` included. `TestOracleLinesGreedy`
+logs every line.
 
 Measured on the fixture page (`testdata/page.png`, a screenplay
 page) against the ocrwasm oracle's own transcript
@@ -384,7 +397,8 @@ ratchet floor in the same change:
    18 int8 matrices (mode 133 = int8|Adam|double scales),
    385,807 values including biases (last column, no separate
    bias vector), 1,855 per-row float64 scales as stored
-   (dequantized weight = int8 × file_scale / 127). Shapes:
+   (dequantized weight = int8 × file_scale; an earlier /127
+   was proved 127× too small by inference — bias-only output). Shapes:
    conv is window stacking (half 1,1 → 9 features) plus Tanh
    16×10 — 16 learned 3×3×1 filters; maxpool 3×3; gates
    CI/GI/GF1/GO at 48×65, 96×145, 96×193, 192×289
@@ -400,13 +414,21 @@ ratchet floor in the same change:
    upstream's min_width. Deviations stated in code: area-weighted
    resampling and 299/587/114 luminance instead of Leptonica's
    untraced filters; geometry and value mapping match upstream.
-3. **LSTM inference** — next: the network forward pass in pure
-   Go, consuming the parsed tree and the tensor above.
-4. **CTC / beam decoding** — greedy first for hOCR parity, then
-   beam search with `Alternatives`, `Bias` and `Lexicon` live.
-
-Layout (line finding) grows alongside: the baseline's single
-ink-box line becomes real segmentation before recognition needs it.
+3. **LSTM inference + CTC greedy** — done. Forward pass in
+   pure Go over the parsed tree (conv patch stacking, maxpool
+   floor division, XYTranspose+SummLSTM column summary,
+   forward/reverse/forward LSTMs, softmax), greedy argmax
+   decode with repeats collapsed, blanks dropped, the emitted
+   NULL code as word space. Deviations stated in code: float
+   path from dequantized weights instead of int8 accumulation,
+   convolve border +1 paper white instead of upstream's
+   randomized fill, exact tanh/logistic instead of lookup
+   tables. Measured above: 10/12 oracle lines exact.
+4. **Layout** — next: line finding on a full page (including
+   splitting dual-dialogue columns), then the page ratchet
+   climbs from the nonsense floor toward the oracle.
+5. **Beam decoding** — after layout: beam search with
+   `Alternatives`, `Bias`, `Lexicon` and `Dictionary` live.
 
 ## Provenance
 
@@ -430,7 +452,8 @@ ink-box line becomes real segmentation before recognition needs it.
   serialization and feature extraction (read 2026-12-28):
   `src/lstm/network.cpp`, `plumbing.cpp`, `input.cpp`,
   `convolve.cpp`, `reconfig.cpp`, `maxpool.cpp`,
-  `fullyconnected.cpp`, `lstm.cpp`, `weightmatrix.cpp`,
+  `fullyconnected.cpp`, `lstm.cpp`, `functions.h`, `reversed.cpp`,
+  `weightmatrix.cpp`,
   `networkio.cpp`, `static_shape.h`, `lstmrecognizer.cpp`,
   `src/ccstruct/imagedata.cpp`, `src/ccstruct/matrix.h`,
   `src/ccstruct/statistc.cpp`, `src/ccutil/genericvector.h` —

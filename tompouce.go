@@ -10,13 +10,15 @@ import (
 	"image/color"
 	"strings"
 	"sync"
+
+	"github.com/LaPingvino/tompouce/internal/lstm"
 )
 
 // Version identifies this engine build. Bump it whenever output for
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.1.0-nonsense"
+const Version = "0.2.0-greedy"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -42,9 +44,10 @@ var (
 // on a mutex (the baseline reads one image at a time, like
 // ocrwasm), and Close is idempotent with reopen-on-use.
 //
-// The engine behind it is currently the nonsense baseline: it accepts
-// a model and ignores it, and says so. Tracing slices replace the
-// insides without changing this surface.
+// The engine behind it reads single lines for real when given a
+// model; pages still get the honest nonsense baseline until
+// layout lands. Tracing slices replace the insides without
+// changing this surface.
 type OCR struct {
 	// Language is the model's language as a BCP 47 tag ("en",
 	// "pt-BR", "eo"); ModelCode resolves it to a traineddata
@@ -55,10 +58,11 @@ type OCR struct {
 	// error by itself.
 	Language string
 	// TrainingData is the model's .traineddata. Nil will mean the
-	// built-in English model once one is embedded; for now it is
-	// parsed (container, charset, recoder, network spec — see
-	// InspectModel) and hashed into Info, but not run: the
-	// nonsense engine reads no model yet.
+	// built-in English model once one is embedded. When set and
+	// parseable as an LSTM model, Read runs it on a single line
+	// (Options.Region crop, or a line-shaped whole image) with
+	// CTC greedy decoding; full-page layout is not built yet, so
+	// a page still gets the nonsense baseline and says so.
 	TrainingData []byte
 	// Fallbacks is manual fallback configuration: BCP 47 tag
 	// (lower-case) to the plan to use for a language with no
@@ -82,6 +86,9 @@ type OCR struct {
 	Dictionary *Dictionary
 
 	mu sync.Mutex
+
+	cachedModel *lstm.Model
+	cachedHash  [32]byte
 }
 
 // New is a reader with the built-in (eventually English) model.
@@ -325,10 +332,12 @@ type Orientation struct {
 // Read recognises img and returns the structured Page. This is the
 // main entry; HOCR, HOCRAt and Text are renderings of its result.
 //
-// Baseline honesty: the nonsense engine finds the ink bounding box,
-// puts one word — "tompouce", confidence 0, no alternatives, no
-// chars — over it (or a default box on a blank page), and reports
-// the progress stages in order. Nothing is recognised.
+// With a supplied LSTM model and a single line (Options.Region
+// crop or line-shaped image) the real engine recognises it:
+// words, char boxes, softmax confidences, alternatives nil
+// (greedy). Otherwise the nonsense baseline finds the ink
+// bounding box, puts one word — "tompouce", confidence 0 — over
+// it, and says so in Warnings; page layout is not built yet.
 func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -386,6 +395,17 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			return page, nil
 		}
 		// Latin tok: fall through, honestly unread by sitelen.
+	}
+	if opts != nil && !opts.Region.Empty() || lineShaped(area) {
+		opts.progress(StageLayout)
+		page, ok, err := o.readModelLine(img, opts, area)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			opts.progress(StageRecognise)
+			return page, nil
+		}
 	}
 	box, ink := inkBoxIn(img, area)
 	opts.progress(StageLayout)

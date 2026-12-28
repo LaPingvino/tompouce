@@ -107,8 +107,8 @@ func TestEngWeightsTree(t *testing.T) {
 	if got := convNL.Matrix.Scales[0]; math.Abs(got-0.004237247396830054) > 1e-15 {
 		t.Errorf("ConvNL scale[0] %v, want 0.004237247396830054 (offset drift check)", got)
 	}
-	// Dequantization: |weight| <= file_scale/127 * 127 = scale,
-	// and the row max should sit near the scale (max_abs/127*127).
+	// Dequantization: weight = int8 * file_scale, so the row
+	// max |weight| sits near 127*scale = max_abs.
 	for r := 0; r < convNL.Matrix.Rows; r++ {
 		maxAbs := 0.0
 		for c := 0; c < convNL.Matrix.Cols; c++ {
@@ -116,7 +116,7 @@ func TestEngWeightsTree(t *testing.T) {
 				maxAbs = w
 			}
 		}
-		if maxAbs > convNL.Matrix.Scales[r]*1.001 || maxAbs < convNL.Matrix.Scales[r]*0.5 {
+		if maxAbs > convNL.Matrix.Scales[r]*127*1.001 || maxAbs < convNL.Matrix.Scales[r]*127*0.5 {
 			t.Errorf("ConvNL row %d max |weight| %g vs scale %g", r, maxAbs, convNL.Matrix.Scales[r])
 		}
 	}
