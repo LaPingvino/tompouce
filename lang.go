@@ -261,6 +261,8 @@ var fallbacks = func() map[string]Fallback {
 			"Coptic: no script model; Greek is the closest letterforms, several letters will miss — or provide a reference sheet (Learn)"},
 		{"mn-mong", "Mongolian", []string{}, "",
 			"Traditional Mongolian: no script model exists; vertical text — provide a reference sheet (Learn) for best-effort template matching"},
+		{"tok-qpon", "Sitelen_Pona", []string{}, "",
+			"Sitelen Pona logographs: no ISO 15924 code exists; Qpon is our provisional private code (Q marks unofficial, pona intact; Spon accepted as alias) — provide a reference sheet (Learn) plus the Toki Pona dictionary, one glyph per word"},
 	}
 	m := make(map[string]Fallback, len(table))
 	for _, f := range table {
@@ -324,6 +326,10 @@ var scriptNames = map[string]string{
 	"laoo": "Lao", "mlym": "Malayalam", "mymr": "Myanmar",
 	"orya": "Oriya", "sinh": "Sinhala", "telu": "Telugu",
 	"thaa": "Thaana", "tibt": "Tibetan",
+	// Provisional private codes, no ISO 15924 assignment:
+	// Qpon (Joop's coinage, canonical here) and Spon alias for
+	// Sitelen Pona; x-sitelen-pona is the form seen in the wild.
+	"qpon": "Sitelen_Pona", "spon": "Sitelen_Pona",
 }
 
 // scriptNeighbours are close language models to try after a
