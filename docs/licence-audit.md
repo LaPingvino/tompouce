@@ -93,7 +93,7 @@ repo LICENSE), unless noted:
 | docs/licence-audit.md | this audit | Apache-2.0 |
 | LICENSE, NOTICE | Apache-2.0 text + credits below | — |
 | go.mod | stdlib only, no deps | Apache-2.0 |
-| tompouce.go, page.go, lang.go, model.go, model_read.go, layout.go, dictionary.go, reference.go, sitelen.go | original | Apache-2.0 |
+| tompouce.go, page.go, lang.go, model.go, model_read.go, layout.go, dictionary.go, reference.go, sitelen.go, mongolian.go, columnslice.go | original | Apache-2.0 |
 | cmd/tompouce/main.go | original | Apache-2.0 |
 | internal/lstm/{features,infer,decode}.go | original; equations/format cited from Tesseract (Apache-2.0) | Apache-2.0 |
 | internal/traineddata/{traineddata,weights,dawg}.go | original; formats cited from Tesseract (Apache-2.0) | Apache-2.0 |
@@ -101,6 +101,8 @@ repo LICENSE), unless noted:
 | *_test.go (root, cmd none, internal/*, sitelen/reference/model/dictionary/layout) | original; example word lists in dictionary_test.go are a dozen labelled example words per language (facts), simulation labelled | Apache-2.0 |
 | profiles/gen/main.go | original generator driver | Apache-2.0 |
 | profiles/generate_sitelen_pona.py | original build-time script | Apache-2.0 |
+| profiles/generate_mongolian.py | original build-time script | Apache-2.0 |
+| profiles/mn-mong.json | 16×16 glyph templates sliced from shaped renderings in Noto Sans Mongolian (OFL-1.1) | templates derived from OFL font — credited in NOTICE; font not redistributed |
 | profiles/README.md | original provenance doc | Apache-2.0 |
 | profiles/tok-qabp.json | 16×16 glyph templates learned from a chart rendered with nasin-nanpa 4.0.2 UCSUR (jan Itan) + gloss words | templates derived from MIT font — MIT credit in NOTICE; words pu public domain / ku CC0 |
 | profiles/tok-qabp-words.tsv | 148 word→UCSUR codepoint rows from font glyph names | facts; MIT font provenance, words public domain/CC0 |
@@ -111,6 +113,7 @@ repo LICENSE), unless noted:
 | testdata/page.png | copied unchanged from Lexington ocrwasm testdata (Joop's screenplay fixture, fictional ANNA/BRAM) | Lexington MIT, © Joop Kiefte — credited in NOTICE |
 | testdata/oracle.hocr, oracle.txt | Tesseract 5.3.0 (via ocrwasm) output on page.png, generated 2026-12-28 | output/facts on own fixture; provenance in testdata/README.md |
 | testdata/sitelen-pona-chart.png, sitelen-pona-page.png | rendered by generate_sitelen_pona.py from nasin-nanpa | derived from MIT font — credited in NOTICE |
+| testdata/mongolian-page.png | rendered by generate_mongolian.py from Noto Sans Mongolian | derived from OFL-1.1 font — credited in NOTICE |
 
 Not bundled, verified absent: no word lists (eo/tet/tok research
 lists stay outside the repo, separable; dictionary code only, plus

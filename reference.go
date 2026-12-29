@@ -22,9 +22,10 @@ import (
 //
 // Honest bounds: this is few-shot template matching, not a
 // trained model. It segments separated print glyphs by connected
-// components, so connected or cursive scripts — traditional
-// Mongolian letters join along the stem — segment poorly;
-// column slicing for those is designed-for, not built. A
+// components, so connected or cursive scripts segment poorly
+// that way; ColumnSlice profiles (traditional Mongolian,
+// letters joined along a stem) slice word columns by dynamic
+// programming instead (columnslice.go). A
 // reference in the same font at a similar size works best.
 // Unknown glyphs come out as □ with box, low confidence and
 // nearest alternatives: located and flagged, never dropped,
@@ -89,6 +90,14 @@ type Reference struct {
 	// (and char) text, never the PUA rune; each glossed glyph
 	// is its own word. Nil for ordinary alphabetic profiles.
 	Gloss map[rune]string
+	// ColumnSlice marks a connected vertical script: Read
+	// slices each word column top-to-bottom (DP over template
+	// distances, positional templates) instead of segmenting
+	// connected components, which are whole words there.
+	// Templates learned from sheets are box-normalised to
+	// match the slicer; positional variants come from a
+	// generated profile (profiles/generate_mongolian.py).
+	ColumnSlice bool
 }
 
 // glyphTemplate is one learned glyph: a normalised bitmap plus
@@ -105,6 +114,12 @@ type glyphTemplate struct {
 	// template because union systems may reuse a rune for a
 	// different word. "" falls back to Profile.Gloss.
 	Gloss string
+	// Position is the letter position this template shows:
+	// "init", "med", "fin" or "iso" for column-slice scripts
+	// whose letters change shape by position; "" matches any.
+	// Gloss then carries the letter(s) the slice reads as,
+	// ligatures included (ba+vowel is one slice, two letters).
+	Position string
 }
 
 const templateSize = 16
@@ -126,6 +141,9 @@ type Profile struct {
 	// runes to words (logographs). See Reference.
 	ClusterGlyphs bool
 	Gloss         map[rune]string
+	// ColumnSlice carries the Reference meaning: slice word
+	// columns instead of segmenting components.
+	ColumnSlice bool
 	// Union marks a merged multi-system profile (UnionProfiles):
 	// templates carry their system, matches attribute per glyph,
 	// and line/page language is the vote of confident glyphs.
@@ -138,6 +156,7 @@ type Profile struct {
 	Warnings []string
 
 	templates []glyphTemplate
+	bits      [][4]uint64 // cached template bitmaps, column slice
 }
 
 // TemplateCount is how many glyph templates the profile holds
@@ -253,6 +272,9 @@ func Learn(ctx context.Context, refs []Reference) (*Profile, error) {
 		if ref.ClusterGlyphs {
 			p.ClusterGlyphs = true
 		}
+		if ref.ColumnSlice {
+			p.ColumnSlice = true
+		}
 		for r, w := range ref.Gloss {
 			if p.Gloss == nil {
 				p.Gloss = map[rune]string{}
@@ -270,9 +292,13 @@ func Learn(ctx context.Context, refs []Reference) (*Profile, error) {
 			if sys == "" {
 				sys = p.Language
 			}
+			bm := normalise(g)
+			if ref.ColumnSlice {
+				bm = normaliseBox(g.ink, g.box)
+			}
 			p.templates = append(p.templates, glyphTemplate{
 				Rune:   runes[j],
-				Bitmap: normalise(g),
+				Bitmap: bm,
 				Aspect: aspect(g.box),
 				System: sys,
 				Gloss:  ref.Gloss[runes[j]],
@@ -605,6 +631,9 @@ type candidate struct {
 	dist   float64
 	system string
 	gloss  string
+	// script overrides scriptText when the slice reads as
+	// more than its first rune (Mongolian ligatures).
+	script string
 }
 
 // text is the candidate's word: its template gloss, else the
@@ -619,7 +648,12 @@ func (c candidate) text(p *Profile) string {
 // scriptText is the candidate's own encoding: the glyph rune
 // itself (sitelen pona UCSUR codepoint), distinct from its
 // gloss transcription when the profile glosses.
-func (c candidate) scriptText() string { return string(c.r) }
+func (c candidate) scriptText() string {
+	if c.script != "" {
+		return c.script
+	}
+	return string(c.r)
+}
 
 func (p *Profile) match(g glyph, allowed map[rune]bool) []candidate {
 	bm := normalise(g)
@@ -663,6 +697,9 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		dir = DirectionLTR
 	}
 	vertical := dir == DirectionVertical || dir == DirectionVerticalRTL
+	if p.ColumnSlice && vertical {
+		return o.readColumnSlice(img, opts, p, area)
+	}
 	glyphs := segmentGlyphs(img, area, dir, p.ClusterGlyphs)
 
 	var allowed map[rune]bool
@@ -908,6 +945,7 @@ type profileJSON struct {
 	Script    string            `json:"script,omitempty"`
 	Direction int               `json:"direction"`
 	Cluster   bool              `json:"clusterGlyphs,omitempty"`
+	Column    bool              `json:"columnSlice,omitempty"`
 	Union     bool              `json:"union,omitempty"`
 	Systems   []string          `json:"systems,omitempty"`
 	Gloss     map[string]string `json:"gloss,omitempty"`
@@ -918,6 +956,7 @@ type profileJSON struct {
 		Aspect float64  `json:"aspect"`
 		System string   `json:"system,omitempty"`
 		Gloss  string   `json:"gloss,omitempty"`
+		Pos    string   `json:"position,omitempty"`
 		Bitmap []string `json:"bitmap"` // templateSize rows of '0'/'1'
 	} `json:"templates"`
 }
@@ -932,6 +971,7 @@ func (p *Profile) MarshalJSON() ([]byte, error) {
 		Script:    p.Script,
 		Direction: int(p.Direction),
 		Cluster:   p.ClusterGlyphs,
+		Column:    p.ColumnSlice,
 		Union:     p.Union,
 		Systems:   p.Systems,
 		Charset:   string(p.Charset),
@@ -949,12 +989,14 @@ func (p *Profile) MarshalJSON() ([]byte, error) {
 			Aspect float64  `json:"aspect"`
 			System string   `json:"system,omitempty"`
 			Gloss  string   `json:"gloss,omitempty"`
+			Pos    string   `json:"position,omitempty"`
 			Bitmap []string `json:"bitmap"`
 		}
 		entry.Rune = string(t.Rune)
 		entry.Aspect = t.Aspect
 		entry.System = t.System
 		entry.Gloss = t.Gloss
+		entry.Pos = t.Position
 		for y := 0; y < templateSize; y++ {
 			row := make([]byte, templateSize)
 			for x := 0; x < templateSize; x++ {
@@ -983,6 +1025,7 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 	p.Language, p.Script = j.Language, j.Script
 	p.Direction = Direction(j.Direction)
 	p.ClusterGlyphs = j.Cluster
+	p.ColumnSlice = j.Column
 	p.Union, p.Systems = j.Union, j.Systems
 	p.Gloss = nil
 	for rs, w := range j.Gloss {
@@ -1001,7 +1044,7 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 		if len(rs) != 1 || len(e.Bitmap) != templateSize {
 			return fmt.Errorf("tompouce: malformed profile template for %q", e.Rune)
 		}
-		t := glyphTemplate{Rune: rs[0], Aspect: e.Aspect, System: e.System, Gloss: e.Gloss}
+		t := glyphTemplate{Rune: rs[0], Aspect: e.Aspect, System: e.System, Gloss: e.Gloss, Position: e.Pos}
 		for y, row := range e.Bitmap {
 			if len(row) != templateSize {
 				return fmt.Errorf("tompouce: malformed profile bitmap for %q", e.Rune)

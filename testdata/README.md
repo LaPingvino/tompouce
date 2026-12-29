@@ -94,3 +94,9 @@
   `3ef71dc44c03c7806882df541d374035db913caccaea98b8b0d4f316d1a37fa3`,
   ara-page
   `576d72cd08bbf6cc4b8e1dec32a35aee26048727d8e17c34ec4e0a8f6a80ba55`.
+- `mongolian-page.png` — our render (PIL + HarfBuzz shaping,
+  Noto Sans Mongolian Regular 2.001 OFL-1.1, font not
+  redistributed; `profiles/generate_mongolian.py`): vertical
+  columns ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ / ᠰᠠᠶᠢᠨ ᠪᠠᠶᠢᠨᠠ ᠤᠤ / ᠨᠠᠷᠠ ᠰᠠᠷᠠ plus an
+  unknown X mark. Read back exact except ᠤᠤ as ᠣᠣ (o/u share
+  a glyph; canonical o, alternative on the char).

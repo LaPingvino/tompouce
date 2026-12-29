@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.7.0-robust"
+const Version = "0.8.0-mongolian"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -476,6 +476,18 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			return page, nil
 		}
 		// Latin tok: fall through, honestly unread by sitelen.
+	}
+	// Mongolian routing: explicit mn-Mong reads by the bundled
+	// column-slice profile (no Tesseract model exists). Bare
+	// mn is Cyrillic and does not come here.
+	if pack, ok := o.mongolianPackFor(opts); ok {
+		opts.progress(StageLayout)
+		page := o.readProfile(img, opts, pack.Profile, area)
+		if w := o.dictionaryWarning(opts); w != "" {
+			page.Warnings = append(page.Warnings, w)
+		}
+		opts.progress(StageRecognise)
+		return page, nil
 	}
 	// With a model: a line-shaped area (or an explicit
 	// single-line/word segmentation) reads as one line;

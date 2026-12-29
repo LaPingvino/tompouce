@@ -296,7 +296,7 @@ var fallbacks = func() map[string]Fallback {
 		{"cop", "Greek", []string{"script/Greek"}, "",
 			"Coptic: no script model; Greek is the closest letterforms, several letters will miss — or provide a reference sheet (Learn)"},
 		{"mn-mong", "Mongolian", []string{}, "",
-			"Traditional Mongolian: no script model exists; vertical text — provide a reference sheet (Learn) for best-effort template matching"},
+			"Traditional Mongolian: no Tesseract or script model exists; bundled column-slice reference profile reads vertical text best-effort (MongolianPack), or provide your own reference sheet (Learn)"},
 		{"tok-qabp", "Sitelen_Pona", []string{}, "",
 			"Sitelen Pona logographs: no ISO 15924 code exists; Qabp is our provisional private-use code (in Qaaa-Qabx and CLDR-excluded/safe Qaaq-Qabx, p for pona; Qaap/Qpon/Spon accepted as aliases) — bundled reference profile plus the Toki Pona dictionary (SitelenPonaPack), one glyph per word"},
 		{"tok-qabs", "Sitelen_Sitelen", []string{}, "",

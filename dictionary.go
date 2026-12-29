@@ -1023,7 +1023,9 @@ type LanguagePack struct {
 // provenance for. The exception is sitelen pona (tok-Qabp and
 // aliases incl. tok-notLatn), whose bundled profile and
 // dictionary are licence-clean and provenanced
-// (SitelenPonaPack). Not-ok when the table has no entry.
+// (SitelenPonaPack), and mn-Mong, whose bundled column-slice
+// profile is likewise provenanced (MongolianPack). Not-ok
+// when the table has no entry.
 func PackFor(tag string) (LanguagePack, bool) {
 	// tok-notLatn is the union recogniser over all sitelen
 	// systems, not just sitelen pona.
@@ -1038,6 +1040,11 @@ func PackFor(tag string) (LanguagePack, bool) {
 	}
 	if f.Tag == "tok-qabp" {
 		if pack, err := SitelenPonaPack(); err == nil {
+			return pack, true
+		}
+	}
+	if f.Tag == "mn-mong" {
+		if pack, err := MongolianPack(); err == nil {
 			return pack, true
 		}
 	}

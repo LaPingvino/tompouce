@@ -270,8 +270,9 @@ Tetum → `script/Latin`, then `ind`, `por`; Toki Pona →
 `script/Latin` plus its 14-letter charset, which does more than
 any model; Ido → `epo`; romanisations (`hi-Latn`, `zh-Latn`
 pinyin via `script/Vietnamese` for tone marks, …); Inuktitut →
-`script/Canadian_Aboriginal`; traditional Mongolian → honest
-not-ok, no script model exists. Script codes are tessdata_fast's
+`script/Canadian_Aboriginal`; traditional Mongolian → no
+script model exists, bundled column-slice profile instead
+(below). Script codes are tessdata_fast's
 full verified list (Korean is `script/Hangul`). Beyond the
 table, heuristics derive a plan from a tag's script subtag
 (`xx-Cyrl` → `script/Cyrillic` plus close neighbours), and
@@ -322,14 +323,39 @@ from them and identifies glyphs on the fly:
   and flagged, never dropped, never silently guessed.
   `Page.Warnings` names the route and the coverage
   (matched/total, unknown count). Fallback plans with no reader
-  (mn-Mong, heuristic Mongolian/Coptic) point here.
+  (heuristic Mongolian/Coptic) point here.
 
 Honest limits: few-shot template matching, not a trained model.
-Separated print glyphs only — connected/cursive scripts segment
-poorly by connected components (Mongolian letters join along the
-stem; column slicing is designed-for, not built). A reference in
+Separated print glyphs by connected components; connected
+scripts need `ColumnSlice` profiles (below). A reference in
 the same font at a similar size works best. Better than nothing,
 labelled as exactly that.
+
+**Traditional Mongolian (`mn-Mong`): column slicing.** No
+Tesseract model and no Mongolian script model exist, so
+`MongolianPack()` (also `PackFor("mn-Mong")`, and explicit
+`Languages: ["mn-Mong"]` reads route there; bare `mn` is
+Cyrillic and does not) bundles a column-slice reference
+profile: 174 positional templates (initial/medial/final/
+isolate, ligatures included) for the basic Hudum letters
+U+1820–U+1838, sliced from shaped renderings in Noto Sans
+Mongolian (OFL-1.1, checked at source; font not
+redistributed, templates only — `profiles/README.md`).
+Letters join along a stem, so each word column is sliced
+top-to-bottom by dynamic programming over template
+distances, columns left-to-right, words by empty row gaps.
+Measured (`TestMongolianPageReadBack`): a rendered page
+reads back `ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ / ᠰᠠᠶᠢᠨ ᠪᠠᠶᠢᠨᠠ ᠣᠣ / ᠨᠠᠷᠠ ᠰᠠᠷᠠ □`
+— exact except ᠤᠤ (uu) as ᠣᠣ, because o/u share a glyph:
+canonical o, u in the char alternatives, ambiguity named in
+`Page.Warnings`. That is inherent: o/u, ö/ü, medial a/e,
+final a/e/n, q/γ and final ya/i share glyphs per position,
+so exact codepoint recovery is impossible from glyphs
+alone; vowel harmony and context resolve what they
+mechanically can. Not covered: galig/foreign letters
+(U+1839–U+1842), FVS/MVS variant selectors, suffixes after
+narrow space, Todo/Sibe/Manchu, handwriting. Same-font
+print is the proven case; other fonts are best effort.
 
 **Flexible dictionary: a word list is most of a language
 model.** The eng model's bulk is its system DAWG — 3,694,794 of
@@ -648,6 +674,9 @@ ratchet floor in the same change:
 - `profiles/tok-qabp.json`, `testdata/sitelen-pona-*.png` —
   sitelen pona profile/chart/page generated from nasin-nanpa
   4.0.2 UCSUR (jan Itan, MIT); see `profiles/README.md`.
+- `profiles/mn-mong.json`, `testdata/mongolian-page.png` —
+  Mongolian column-slice profile/page generated from Noto
+  Sans Mongolian (OFL-1.1); see `profiles/README.md`.
 - Everything else is original code written for this project,
   informed by the public Tesseract / tesseract-wasm / gogosseract
   sources named above. No code was copied from them.
@@ -659,7 +688,9 @@ tessdata models. [NOTICE](NOTICE) credits the third-party material:
 Tesseract/tessdata_fast (Apache-2.0, including the
 `testdata/eng.traineddata`/`fas.traineddata` fixtures), the nasin-nanpa font
 (jan Itan, MIT; glyph templates and sitelen test images derived
-from it, font itself not redistributed), the public-domain Toki
+from it, font itself not redistributed), Noto Sans Mongolian
+(OFL-1.1; Mongolian templates and test page derived from it,
+font itself not redistributed), the public-domain Toki
 Pona dictionary words, and Lexington's fixture page (MIT).
 [docs/licence-audit.md](docs/licence-audit.md) is the pre-publication
 audit: every file's provenance, the dependency audit (Go standard

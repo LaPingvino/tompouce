@@ -58,7 +58,13 @@ This product includes material derived from or redistributing:
    CC0. The 148 gloss words in profiles/ are credited here
    although no licence requires it.
 
-4. testdata/page.png, copied unchanged from Lexington
+4. Noto Sans Mongolian (https://github.com/notofonts/mongolian),
+   SIL Open Font License 1.1. The font itself is not
+   redistributed. profiles/mn-mong.json (16x16 glyph
+   templates sliced from shaped renderings) and
+   testdata/mongolian-page.png are derived from rendering it.
+
+5. testdata/page.png, copied unchanged from Lexington
    (https://github.com/LaPingvino/lexington), MIT License,
    Copyright (c) 2021 Joop Kiefte.
 
