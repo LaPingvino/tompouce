@@ -94,3 +94,44 @@ func TestFindLinesBlankAndSynthetic(t *testing.T) {
 		t.Errorf("synthetic boxes %v %v %v", found[0].Box, found[1].Box, found[2].Box)
 	}
 }
+
+// Tight leading is not a dot: bands of comparable height a
+// few pixels apart are separate lines (single-spaced Courier
+// scan: 17-22px bands, 3-5px gaps — merging on gap alone
+// fused JONAS (V.O.) into its dialogue and three action
+// lines into one). A dot-sized band over its stem still
+// merges into the line.
+func TestFindLinesTightLeading(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 400; x++ {
+			img.SetGray(x, y, color.Gray{255})
+		}
+	}
+	block := func(x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				img.SetGray(x, y, color.Gray{0})
+			}
+		}
+	}
+	block(10, 10, 200, 30)  // line, 20px band
+	block(10, 33, 200, 53)  // line, 3px gap: separate
+	block(10, 56, 200, 73)  // line, 3px gap, 17px band: separate
+	block(10, 110, 16, 113) // dot of an i, 3px band
+	block(10, 116, 200, 131)
+	found := findLines(img, img.Bounds())
+	if len(found) != 4 {
+		t.Fatalf("segments %d, want 4 (3 tight lines + dotted line): %+v", len(found), found)
+	}
+	for i, want := range []image.Rectangle{
+		image.Rect(10, 10, 200, 30),
+		image.Rect(10, 33, 200, 53),
+		image.Rect(10, 56, 200, 73),
+		image.Rect(10, 110, 200, 131),
+	} {
+		if found[i].Box != want {
+			t.Errorf("segment %d box %v, want %v", i, found[i].Box, want)
+		}
+	}
+}

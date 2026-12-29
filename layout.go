@@ -13,9 +13,14 @@ package tompouce
 //
 // Method:
 //   - Row projection: maximal bands of rows containing ink,
-//     merging bands separated by a gap of at most a quarter of
-//     the smaller band's height (the dot of an i over its stem,
-//     a detached accent), never merging real line spacing.
+//     merging a dot/accent band into its line: the smaller
+//     band at most half the taller one's height, across a gap
+//     of at most a quarter of the taller height. Bands of
+//     comparable height are separate lines however tight the
+//     leading — single-spaced Courier at 150 dpi puts 3-5px
+//     between 17-22px bands, and merging on gap alone fused
+//     speaker/dialogue/action lines into garble (Lexington's
+//     scanned-av-test.pdf).
 //   - Column split: within a band, column projection segments
 //     split at ink-free x gaps wider than twice the band
 //     height. Ordinary word gaps measure ~1.2x band height on
@@ -86,7 +91,8 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		if n := len(merged); n > 0 {
 			prev := &merged[n-1]
 			gap := bd.top - prev.bottom
-			if gap <= max(1, min(prev.bottom-prev.top, bd.bottom-bd.top)/4) {
+			ph, bh := prev.bottom-prev.top, bd.bottom-bd.top
+			if gap <= max(1, max(ph, bh)/4) && min(ph, bh)*2 <= max(ph, bh) {
 				prev.bottom = bd.bottom
 				prev.pixels += bd.pixels
 				continue
