@@ -269,6 +269,7 @@ func dictionaryBonus(dict *Dictionary, opts *Options, lang string, rtl bool) fun
 		}
 		bonus = func(word string) float64 { return dict.WeightedBonus(word, priors) }
 	}
+	absent := bonus("\u0000")
 	return func(word string) float64 {
 		if rtl {
 			word = lstm.LogicalWord(word)
@@ -284,7 +285,16 @@ func dictionaryBonus(dict *Dictionary, opts *Options, lang string, rtl bool) fun
 		if upper := upperFirst(word); upper != word {
 			best = math.Max(best, bonus(upper))
 		}
-		return best
+		// Decode bonus is relative to an absent word, scaled
+		// x2: a uniform model dictionary gives present 0 /
+		// absent -1 nat, and scaling that raw bonus makes the
+		// absent penalty an anti-word bias that merges words
+		// (measured 2026-12-29 dirty scan + beam test).
+		// Absent-relative: dictionary words earn positive,
+		// absent words earn 0 and stay readable, word count
+		// is not taxed. 18pp real scan dict-hit 0.788 ->
+		// 0.818, junk lines 128 -> 116.
+		return (best - absent) * 2
 	}
 }
 
