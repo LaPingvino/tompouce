@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.6.1-speed"
+const Version = "0.6.0-beam"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -706,7 +706,7 @@ func inkBoxIn(img image.Image, area image.Rectangle) (image.Rectangle, bool) {
 	found := false
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
-			if !inkAt(img, x, y) {
+			if !isInk(img.At(x, y)) {
 				continue
 			}
 			if !found {
@@ -722,49 +722,13 @@ func inkBoxIn(img image.Image, area image.Rectangle) (image.Rectangle, bool) {
 
 func isInk(c color.Color) bool {
 	r, g, bl, a := c.RGBA()
-	return inkRGBA(r, g, bl, a)
-}
-
-func inkRGBA(r, g, bl, a uint32) bool {
 	if a == 0 {
 		return false
 	}
 	// Luminance in 16-bit space; ink is darker than mid-grey.
 	// Un-premultiply roughly by comparing against alpha.
-	lum := (299*r + 587*g + 114*bl) / 1000
-	return lum*2 < a
-}
-
-// inkAt is isInk(img.At(x, y)) without the interface-boxing
-// allocation At costs per pixel on the common concrete image
-// types (a page scan is ~10^6 pixels; At was 96% of all
-// allocations in a page read). Arithmetic replicates each
-// type's RGBA() exactly, so results are identical; other
-// types fall back to At.
-func inkAt(img image.Image, x, y int) bool {
-	switch im := img.(type) {
-	case *image.RGBA:
-		i := im.PixOffset(x, y)
-		r, g, bl, a := im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3]
-		return inkRGBA(uint32(r)|uint32(r)<<8, uint32(g)|uint32(g)<<8,
-			uint32(bl)|uint32(bl)<<8, uint32(a)|uint32(a)<<8)
-	case *image.NRGBA:
-		i := im.PixOffset(x, y)
-		r, g, bl, a := uint32(im.Pix[i]), uint32(im.Pix[i+1]), uint32(im.Pix[i+2]), uint32(im.Pix[i+3])
-		r |= r << 8
-		g |= g << 8
-		bl |= bl << 8
-		a |= a << 8
-		r = r * a / 0xffff
-		g = g * a / 0xffff
-		bl = bl * a / 0xffff
-		return inkRGBA(r, g, bl, a)
-	case *image.Gray:
-		v := uint32(im.Pix[im.PixOffset(x, y)])
-		v |= v << 8
-		return inkRGBA(v, v, v, 0xffff)
-	}
-	return isInk(img.At(x, y))
+	lum := (299*uint32(r) + 587*uint32(g) + 114*uint32(bl)) / 1000
+	return lum*2 < uint32(a)
 }
 
 // defaultBox is where the nonsense word sits on a blank page: a
