@@ -63,6 +63,10 @@ type Page struct {
 	// not read. Uncertainty is always text, never colour-only,
 	// never silent.
 	Warnings []string
+	// WarningDetails is Warnings structured, same order:
+	// {Kind, Severity, Source, Text}. Filter Kind "info"
+	// out to keep only caveats, no text matching needed.
+	WarningDetails []Warning
 	// Skew is the page's measured global skew in degrees,
 	// clockwise positive, meaningful only when SkewKnown.
 	// The model engine measures it by projection variance
@@ -242,14 +246,33 @@ const (
 type Line struct {
 	// Box is the line's bounding box in page pixels.
 	Box image.Rectangle
-	// Baseline is the baseline's y in page pixels from the page
-	// top, consistent with Box. 0 means unknown; the baseline
-	// engine does not compute it. (hOCR rendering converts it to
+	// Baseline is the baseline's y in page pixels from the
+	// page top: the mode of word ink bottoms (most words
+	// sit on it; descenders/superscripts are minorities).
+	// 0 means unknown. (hOCR rendering converts it to
 	// Tesseract's intercept-relative-to-box-bottom form.)
 	Baseline float64
-	// Size is the line's font size in pixels (Tesseract's x_size),
-	// 0 if unknown. Points: Page.Points(Size).
+	// Size is the line's estimated font size (em) in
+	// pixels, x-height/cap-height derived (see XHeight,
+	// CapHeight), NOT band height: band height mixes
+	// ascenders, descenders and leading. 0 if unknown.
+	// Points: Page.Points(Size). hOCR x_size renders it.
 	Size float64
+	// XHeight is the measured x-height in pixels (median
+	// ink height of x-height-only lowercase words), 0 when
+	// the line has none to measure. CapHeight is the
+	// measured cap height (median ink height of words
+	// carrying uppercase/digits), 0 when none. Size is
+	// XHeight/0.5 when XHeight is measured, else
+	// CapHeight/0.7, else band height as a last resort —
+	// the ratios are typical Latin proportions, evidence
+	// for heading-by-size, not a font identification.
+	XHeight   float64
+	CapHeight float64
+	// Ink is the line's mean ink colour "#rrggbb" when
+	// clearly chromatic, "" for black/grey/unknown.
+	// Word.Ink is the same per word.
+	Ink string
 	// Skew is the line's local skew in degrees, clockwise
 	// positive, meaningful only when SkewKnown: the strip
 	// angle at this line under local deskew, else the page
@@ -319,8 +342,24 @@ type Word struct {
 	// Chars are the word's characters, if the engine computed
 	// them. Nil means not computed.
 	Chars []Char
-	// Style is bold/italic/small-caps evidence; zero = uncomputed.
+	// Style is the named style call derived from Weight
+	// and Shear evidence (bold at Weight >= 1.35, italic
+	// at Shear >= 0.12, small-caps sub-cap-height
+	// uppercase on the baseline): evidence is primary,
+	// the name is convenience. Zero = uncomputed;
+	// Style.Confidence > 0 means measured, flags may all
+	// be false.
 	Style Style
+	// Weight is stroke-width evidence: median horizontal
+	// ink run relative to the page median word (1 = page
+	// typical; a page set entirely in bold reads ~1
+	// throughout). 0 = unmeasured.
+	Weight float64
+	// Shear is italic evidence: horizontal ink-centroid
+	// shift top-vs-bottom third, dx per dy (~0 upright,
+	// ~0.2 typical italic). Meaningful only when
+	// Style.Confidence > 0.
+	Shear float64
 	// Rise is how far the word is raised over its line's baseline,
 	// in pixels, positive up (superscript), negative down
 	// (subscript). 0 = on the baseline or unknown; the baseline

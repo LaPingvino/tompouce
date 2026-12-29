@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.13.0-structure"
+const Version = "0.14.0-evidence"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -706,6 +706,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 // per-line boxes/word counts, total time. The model path
 // fills the full record itself; finishPage only traces.
 func (o *OCR) finishPage(page *Page, opts *Options, img image.Image, area image.Rectangle, mode string, start time.Time, tr *tracer) *Page {
+	page.syncWarningDetails()
 	if opts.diagnosticsWanted() && page.Diagnostics == nil {
 		_, inkDiag := inkMapStats(img, area)
 		if page.Quality == (Quality{}) {

@@ -553,6 +553,9 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 		tr.emit(TraceEvent{Kind: "line-failed", Stage: StageRecognise, Message: err.Error(), Box: area, Duration: recDur})
 		return nil, false, err
 	}
+	evLine := []Line{{Box: workArea, Words: words}}
+	fillEvidence(workImg, inkMap(workImg, workArea.Intersect(workImg.Bounds())), workArea.Intersect(workImg.Bounds()), evLine)
+	words = evLine[0].Words
 	deskew.mapWords(words)
 	opts.recogniseDone(1, 1)
 	meanConf := 0.0
@@ -572,6 +575,9 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	line := Line{
 		Block: -1, Column: -1,
 		Box:       area,
+		Baseline:  evLine[0].Baseline,
+		Size:      evLine[0].Size,
+		CellWidth: evLine[0].CellWidth,
 		Direction: modelDirection(m),
 		Lang:      lang,
 		Words:     words,
@@ -805,6 +811,9 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	}
 	wg.Wait()
 	recDur := time.Since(recStart)
+	// Typographic evidence in work coordinates, before
+	// boxes map back: style/ink/rise/baseline/cell width.
+	fillEvidence(workImg, ink, workArea.Intersect(workImg.Bounds()), lines)
 	// Map evidence back to original page coordinates and
 	// stamp per-line local skew.
 	for i := range lines {

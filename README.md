@@ -740,6 +740,27 @@ ratchet floor in the same change:
    pieces; a `RegionHints` skip of header/footer blocks
    moved dictionary hit 0.885→0.901, junk lines 32→23,
    low-confidence words 14→6.
+   **Typographic evidence (0.14.0):** model reads fill
+   Evidence primary, names convenience: `Word.Weight`
+   (stroke width vs page median; bold derived at >= 1.35),
+   `Word.Shear` (italic derived at >= 0.12), small-caps
+   sub-cap-height uppercase on the baseline;
+   `Style.Confidence` > 0 means measured, flags may all be
+   false. `Word.Ink`/`Line.Ink` mean ink colour
+   (`#rrggbb` when clearly chromatic, else ""), `Word.Rise`
+   px vs baseline (footnote-marker evidence),
+   `Line.Baseline` mode of word ink bottoms, `Line.Size`
+   x-height-derived em with `Line.XHeight`/`CapHeight`
+   evidence (not band height), `Line.CellWidth` median
+   character advance when uniform, else 0. Structure
+   misuse risks (uncalibrated role/spot confidence, Order
+   is a suggestion, dialogue = narrow measure only) are in
+   docs/inquire.md.
+   Region Kind header/footer/caption/table, table Cells
+   and Page.Graphics come from structure on Read.
+   `Page.WarningDetails` mirrors `Warnings` as
+   {Kind, Severity, Source, Text}: filter Kind "info" to
+   drop engine/structure narration without text matching.
 5. **Beam decoding** — done. CTC prefix beam search
    (blank/non-blank mass split, specials folded into blank,
    deterministic tie-breaking; width 1 is greedy exactly)

@@ -1286,6 +1286,9 @@ func regionsFromStructure(keptIdx []int, found []layoutLine, lines []Line, lang 
 			switch {
 			case role != prevRole:
 				breakHere = true
+			case ln.Block >= 0 && ln.Block == prev.Block:
+				// Same structure block (a table's rows
+				// breathe): paragraph gap does not split it.
 			case gap > max(4, found[pos-1].Band.Dy()*6/5):
 				breakHere = true
 			}
@@ -1317,8 +1320,12 @@ func regionsFromStructure(keptIdx []int, found []layoutLine, lines []Line, lang 
 		if regions[ri].Role != BlockTable {
 			continue
 		}
-		for _, block := range st.Blocks {
-			if block.Role != BlockTable {
+		regionBlocks := map[int]bool{}
+		for _, ln := range regions[ri].Lines {
+			regionBlocks[ln.Block] = true
+		}
+		for bi, block := range st.Blocks {
+			if block.Role != BlockTable || !regionBlocks[bi] {
 				continue
 			}
 			for ci, cell := range block.Cells {

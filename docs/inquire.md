@@ -97,6 +97,7 @@ Formula regions are not detected and say so in Warnings.
 | `Word.Style` (bold/italic/small-caps + confidence) | `Run.Bold/Italic/SmallCaps`: heading-by-bold and emphasis for scans |
 | `Word.Ink` (`#rrggbb`) | `Run.Inks` / `Span.Ink`: coloured headings, ink-based grouping |
 | `Word.Rise` (pixels over baseline) | `Span.Rise` (inches): footnote markers, super/subscripts |
+| `Page.WarningDetails` {Kind, Severity, Source, Text} | filter Kind `info` narration, keep caveats; no text matching (`Warnings` []string unchanged) |
 
 Zero values always mean unknown / not computed, never a measured
 false or a measured zero, except where a field's documentation says
@@ -148,3 +149,20 @@ word. Mixed text/music pages (hymnals, lead sheets) get
 milfolhas reads notation, `Crop` routes the pixels with full-page
 coordinates, and `Order` keeps chords, lyrics and staves in one
 reading sequence for the Block guesser.
+
+## Structure semantics: misuse risks (v0.13.0, agreed)
+
+- Role confidence is an **uncalibrated heuristic** score, not a
+  probability: 0.8 does not mean 80% right. Compare within a
+  page, threshold loosely, never average across pages as truth.
+- `Order` / suggested column-major order is a **suggestion**,
+  not a reading-order guarantee; boxes are the evidence,
+  regrouping is the consumer's.
+- Dialogue means **narrow indented measure only** — block
+  quotes, verse and captions share the shape.
+- Spot confidence is heuristic ink classification; a spot can
+  be a faint glyph and a text component can be joined garbage.
+  Use as garbage-vs-character evidence, not deletion proof.
+- Heading = larger type or heavy strokes on a short isolated
+  line; header/footer = margin strip separated from body.
+  Page numbers are furniture by position/shape, not by value.

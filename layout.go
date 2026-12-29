@@ -434,13 +434,7 @@ func inkMapStats(img image.Image, b image.Rectangle) ([]bool, InkDiagnostics) {
 	w, h := b.Dx(), b.Dy()
 	lum := make([]uint8, w*h)
 	var hist [256]int
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			v := lumAt(img, b.Min.X+x, b.Min.Y+y)
-			lum[y*w+x] = v
-			hist[v]++
-		}
-	}
+	fillLum(img, b, lum, &hist)
 	pct := func(frac float64) int {
 		want := int(frac * float64(w*h))
 		cum := 0
@@ -665,6 +659,78 @@ func otsuThreshold(hist [256]int) (thr, eta, sep float64, ok bool) {
 	// between here is total * between-class variance.
 	eta = bestBetween / totalVar
 	return thr, eta, sep, true
+}
+
+// fillLum fills lum (row-major over b) and hist with
+// lumAt values, row-slice fast paths for the concrete
+// types scans arrive as (Gray/RGBA/NRGBA): at 300dpi the
+// per-pixel type switch + PixOffset dominated deskew and
+// layout, which each build a full-page ink map. Values are
+// lumAt's exactly (TestFillLumEquivalence).
+func fillLum(img image.Image, b image.Rectangle, lum []uint8, hist *[256]int) {
+	w, h := b.Dx(), b.Dy()
+	switch im := img.(type) {
+	case *image.Gray:
+		for y := 0; y < h; y++ {
+			row := im.Pix[im.PixOffset(b.Min.X, b.Min.Y+y):]
+			dst := lum[y*w : y*w+w]
+			copy(dst, row[:w])
+			for _, v := range dst {
+				hist[v]++
+			}
+		}
+		return
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			row := im.Pix[im.PixOffset(b.Min.X, b.Min.Y+y):]
+			dst := lum[y*w : y*w+w]
+			for x := 0; x < w; x++ {
+				p := row[x*4 : x*4+4]
+				r, g, bl, a := p[0], p[1], p[2], p[3]
+				v := lumRGBA(uint32(r)|uint32(r)<<8, uint32(g)|uint32(g)<<8,
+					uint32(bl)|uint32(bl)<<8, uint32(a)|uint32(a)<<8)
+				dst[x] = v
+				hist[v]++
+			}
+		}
+		return
+	case *image.NRGBA:
+		for y := 0; y < h; y++ {
+			row := im.Pix[im.PixOffset(b.Min.X, b.Min.Y+y):]
+			dst := lum[y*w : y*w+w]
+			for x := 0; x < w; x++ {
+				p := row[x*4 : x*4+4]
+				if p[3] == 0xff {
+					// Opaque: premultiply/un-premultiply
+					// cancel; lumRGBA on expanded values
+					// is this integer luminance.
+					v := uint8(((299*uint32(p[0]) + 587*uint32(p[1]) + 114*uint32(p[2])) * 257 / 1000) >> 8)
+					dst[x] = v
+					hist[v]++
+					continue
+				}
+				r, g, bl, a := uint32(p[0]), uint32(p[1]), uint32(p[2]), uint32(p[3])
+				r |= r << 8
+				g |= g << 8
+				bl |= bl << 8
+				a |= a << 8
+				r = r * a / 0xffff
+				g = g * a / 0xffff
+				bl = bl * a / 0xffff
+				v := lumRGBA(r, g, bl, a)
+				dst[x] = v
+				hist[v]++
+			}
+		}
+		return
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			v := lumAt(img, b.Min.X+x, b.Min.Y+y)
+			lum[y*w+x] = v
+			hist[v]++
+		}
+	}
 }
 
 // lumAt is the un-premultiplied 8-bit luminance of a pixel,
