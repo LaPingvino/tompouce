@@ -268,11 +268,11 @@ func (d *Dictionary) Score(word string) (float64, bool) {
 // average word earns 0, a frequent word earns positive, a rare
 // word negative, and an absent word earns a fixed penalty
 // below the rarest present word. Composition during beam
-// decoding (designed, decoder not built yet): path score +=
-// image evidence + Dictionary.Bonus(word) at word boundaries +
-// Bias(prefix, next) per rune. Lexicon words merged in carry a
-// boosted weight (see dictionaryFor), so they earn a positive
-// bonus without a special case.
+// decoding: path score = image evidence + dictionary bonus
+// (Bonus/BonusIn/WeightedBonus by language) at word
+// completion + Bias(prefix, next) per rune. Lexicon words
+// merged in carry a boosted weight (see dictionaryFor), so
+// they earn a positive bonus without a special case.
 func (d *Dictionary) Bonus(word string) float64 {
 	if d == nil || len(d.entries) == 0 {
 		return 0
@@ -1090,9 +1090,11 @@ func (o *OCR) dictionaryFor(opts *Options) *Dictionary {
 }
 
 // dictionaryWarning names the effective dictionary in a read's
-// warnings, honestly: the baseline and the template matcher do
-// not decode with it yet, so no effect is claimed. "" when no
-// dictionary or lexicon is in effect.
+// warnings, honestly, for the engines that do not decode with
+// it (baseline, template matcher): no effect is claimed. The
+// model engine decodes with it in beam search and names it as
+// an applied hook instead (decodePlan). "" when no dictionary
+// or lexicon is in effect.
 func (o *OCR) dictionaryWarning(opts *Options) string {
 	d := o.dictionaryFor(opts)
 	if d.Len() == 0 {

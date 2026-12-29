@@ -30,14 +30,23 @@ the upside is a decoder that can take a grammar bias.
 ## Current state: real engine reads pages
 
 With a supplied LSTM traineddata model, `Read` runs the real
-engine — layout, feature extraction, forward pass, CTC greedy
-decode — on a full page: ink-projection line finding, columns
+engine — layout, feature extraction, forward pass, CTC
+decoding — on a full page: ink-projection line finding, columns
 split at wide gaps (scene numbers and dual dialogue become
 their own segments), each segment recognised in page
 coordinates, lines grouped into regions at paragraph gaps. A
 line-shaped area (or `Options.Region` crop) reads as one line.
-Words carry char boxes and softmax confidences; alternatives
-are nil (greedy computed none). No model still gets the
+Decoding is greedy by default (alternatives nil, computed
+none); asking for `Alternatives`, a `BeamWidth` above 1, or
+any scoring hook (`Bias`, `Dictionary`/`Lexicon`, `Charset`,
+`Blacklist`) engages CTC prefix beam search with the hooks
+composed in log space — image evidence + `Bias(prefix, next)`
+per rune + dictionary bonus at word completion — and
+`Word.Alternatives` carries the top-n readings per word with
+beam score mass. Hooks are never silently ignored by the
+model engine; `Page.Warnings` names the decoder and hooks
+applied. Words carry char boxes and softmax confidences.
+No model still gets the
 deliberately nonsensical baseline: ink bounding box, one word
 `tompouce`, confidence 0, and a warning saying so. Nothing is
 faked in either path. Layout limits, stated in `Warnings` on
@@ -68,12 +77,36 @@ page) against the ocrwasm oracle's own transcript
 |---|---|---|---|---|---|
 | oracle (ocrwasm, Tesseract 5.3.0) vs itself | 1.000 | 1.000 | 1.000 (51/51) | 0.000 | valid, 12 lines |
 | tompouce layout + eng + greedy | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
+| tompouce layout + eng + beam (`Alternatives: 3`) | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
 | tompouce nonsense baseline (no model) | 0.000 | 0.000 | 0.000 (0/51) | 0.981 | valid, 1 line |
 
 `TestRatchet` logs these numbers on every `go test -v` run and
 asserts structure passes and the score stays at or above the recorded
 floor. The floor may only rise: each tracing slice raises it to its
-new measured value in the same change.
+new measured value in the same change. `TestBeamRatchet` holds the
+beam path to the same floor; measured identical (F1 0.971,
+CER 0.023) — the fixture is clean enough that greedy and beam
+agree, and the default read stays greedy.
+
+Beam measured on rendered lines (2026-12-29, eng model,
+DejaVu/Liberation/Lato, degraded size/contrast/noise/blur):
+over 240 hard-line candidates beam beat greedy on edit
+distance 97 times, tied 132, lost 11. One: serif 26px, grey
+130, blur 1.3, truth `The little village bell tolls at
+midnight` — greedy `“The ittle village belltolls at
+midnight.`, beam `“The little village bell tolls at
+midnight`. Hooks on rendered lines: Ido with the eng model
+plus a pruned Ido dictionary (90,759-word list pruned to
+20,000 by weight; the list is CC BY-SA, separable, and not
+bundled in this repo) turned greedy `La hundo dormas en la
+domo apud Ia rivero` into the exact `... apud la rivero`,
+and a degraded `_ta hundo dormas en la domo apud la rivero_`
+into the exact clean line. Toki Pona charset restriction
+(`aeijklmnopstuw`) turned `jan pona Ii toki e toki pona`
+into exact `jan pona li toki e toki pona`, and stripped
+stray punctuation/quote emissions on degraded lines; a
+within-charset confusion (`jan` → `ian`) stays, honestly —
+charset restricts the alphabet, it is not a dictionary.
 
 ## API
 
@@ -100,7 +133,7 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
 - `TrainingData` is parsed for real (container, charset, recoder,
   network spec; nil will mean a built-in English model later) and
   hashed into `Info`; with a runnable LSTM model, `Read` runs
-  it (layout + forward pass + CTC greedy) on lines and pages.
+  it (layout + forward pass + CTC greedy/beam) on lines and pages.
   `InspectModel(data)` returns the summary.
 
 **Native (past the border):**
@@ -126,12 +159,17 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   DPI → pdfread's inches/points; unknown DPI converts to 0).
 - `Options`: `DPI`, `Region` (re-read one rectangle, results in
   full-image coordinates), `Languages` (BCP 47; mixed-language
-  pages designed for, not built), `Alternatives` (top-n / beam
-  width), `Charset`, `Blacklist`, `Segment` (typed segmentation
-  modes), `Bias` (grammar hook: log-space bonus per candidate
-  rune) composing with `Dictionary` (merged weighted word
-  list, below) and `Lexicon` (document vocabulary layered over
-  it) during future beam decoding, `Progress` (preprocess/layout/recognise),
+  pages designed for, not built), `Alternatives` (top-n word
+  alternatives; engages beam), `BeamWidth` (0 derives: greedy
+  with no hooks/alternatives, else max(16, 2·(n+1)) capped at
+  64; 1 is greedy with hooks as per-step adjustments),
+  `Charset`/`Blacklist` (decoder emission restriction),
+  `Segment` (typed segmentation modes), `Bias` (grammar hook:
+  log-space bonus per candidate rune) composing with
+  `Dictionary` (merged weighted word list, below; bonus at
+  word completion, `BonusIn`/`WeightedBonus` by language) and
+  `Lexicon` (document vocabulary layered over it) during beam
+  decoding, `Progress` (preprocess/layout/recognise),
   `Variables` (Tesseract passthrough for tracing parity; unknown
   keys error — the baseline knows none).
 - `ModelCode(tag)` — BCP 47 → traineddata code (`pt-BR`→`por`,
@@ -243,8 +281,9 @@ with optional frequencies and hunspell `.dic` basics (count
 header, `/flags` stripped, no affix expansion). `OCR.Dictionary`
 / `Options.Dictionary` wire it in, `Options.Lexicon` layers
 over it at boosted weight, and `Bias` composes per-rune on
-top; the baseline names the dictionary in `Page.Warnings` and
-claims no effect until the decoder lands.
+top; the model engine decodes with it in beam search, the
+baseline names the dictionary in `Page.Warnings` and claims
+no effect.
 
 Measured extract-and-rebuild (eng, `TestModelDictionarySizes`
 logs it every run):
@@ -311,8 +350,9 @@ Stubbed vs real: the surface, validation, ink-projection
 layout with column split, hOCR rendering, language-code
 resolution, reference-sheet template matching, traineddata
 parsing (including the serialized weights tree), line feature
-extraction, LSTM inference with CTC greedy decoding and
-scoring are real. Beam alternatives, style/ink/rise evidence,
+extraction, LSTM inference with CTC greedy and beam decoding
+(alternatives, bias, dictionary, charset restriction) and
+scoring are real. Style/ink/rise evidence,
 orientation/script detection, quality, graphics/table
 classification and multi-language reading are not computed
 yet and say so in their zero values.
@@ -474,9 +514,25 @@ ratchet floor in the same change:
    numbers the oracle dropped. Limits: clean scans, no skew
    correction, tables/graphics unclassified, general
    multi-column reading order beyond the band rule later.
-5. **Beam decoding** — next: beam search with
-   `Alternatives`, `Bias`, `Lexicon` and `Dictionary` live,
-   then more pages and models against the ratchet.
+5. **Beam decoding** — done. CTC prefix beam search
+   (blank/non-blank mass split, specials folded into blank,
+   deterministic tie-breaking; width 1 is greedy exactly)
+   with `Alternatives` (top-n per word, beam score mass),
+   `Bias`, `Lexicon`/`Dictionary` (bonus at word completion,
+   by language) and `Charset`/`Blacklist` emission
+   restriction live in the model engine. Default read stays
+   greedy; hooks engage beam and are named in `Warnings`.
+   Measured above: fixture ratchet identical under beam,
+   97/240 hard rendered lines improved over greedy (11
+   worse), Ido dictionary and Toki Pona charset demos exact.
+   Limits: dictionary credit lands only at word completion
+   (no prefix pruning against the dictionary yet), char
+   alternatives not computed, `Bias` prefix is scan order
+   (visual for RTL models; dictionary words convert to
+   logical order).
+6. **More pages and models against the ratchet** — next:
+   wider fixture corpus, dictionary prefix pruning, then
+   style/ink/rise evidence.
 
 ## Provenance
 

@@ -67,20 +67,52 @@ type Line struct {
 // ordinary word splitting.
 const SpaceGap = 8
 
-// Greedy decodes class probabilities to characters. Codes map
-// back through the recoder: single-code entries only this
-// slice (eng); a multi-code model errors rather than guessing
-// at code-sequence assembly.
-func (m *Model) Greedy(probs [][]float64) (*Line, error) {
-	codeToID := make([]int, m.CodeRange)
+// codeMap inverts the recoder: code -> unichar id, plus the
+// NULL (space symbol) code, -1 when the model has none.
+// Single-code entries only; a multi-code model errors rather
+// than guessing at code-sequence assembly. Greedy and Beam
+// share it.
+func (m *Model) codeMap() (codeToID []int, nullCode int, err error) {
+	codeToID = make([]int, m.CodeRange)
 	for i := range codeToID {
 		codeToID[i] = -1
 	}
+	nullCode = -1
 	for id, r := range m.Recoder {
 		if len(r.Codes) != 1 {
-			return nil, fmt.Errorf("lstm: unichar %d has %d recoder codes; multi-code decode not supported yet", id, len(r.Codes))
+			return nil, -1, fmt.Errorf("lstm: unichar %d has %d recoder codes; multi-code decode not supported yet", id, len(r.Codes))
 		}
 		codeToID[r.Codes[0]] = id
+		if m.Unichars[id].Text == "NULL" {
+			nullCode = int(r.Codes[0])
+		}
+	}
+	return codeToID, nullCode, nil
+}
+
+// isSpecialText: Joined/Broken training specials, never text.
+func isSpecialText(text string) bool {
+	return text == "Joined" || strings.HasPrefix(text, "|Broken|")
+}
+
+// lineText joins chars with a space where SpaceBefore is set
+// or GapBefore reaches SpaceGap timesteps.
+func lineText(chars []Char) string {
+	var b strings.Builder
+	for i, c := range chars {
+		if i > 0 && (c.SpaceBefore || c.GapBefore >= SpaceGap) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(c.Text)
+	}
+	return b.String()
+}
+
+// Greedy decodes class probabilities to characters.
+func (m *Model) Greedy(probs [][]float64) (*Line, error) {
+	codeToID, _, err := m.codeMap()
+	if err != nil {
+		return nil, err
 	}
 	line := &Line{Labels: make([]int, len(probs)), RTL: m.RTL}
 	prevLabel := -1
@@ -115,7 +147,7 @@ func (m *Model) Greedy(probs [][]float64) (*Line, error) {
 			lastCharEnd = t + 1
 			continue
 		}
-		if text == "Joined" || strings.HasPrefix(text, "|Broken|") {
+		if isSpecialText(text) {
 			// Training specials: never text. (When one shares
 			// the blank code it never reaches here; fas Joined
 			// at code 1 does.)
@@ -146,14 +178,7 @@ func (m *Model) Greedy(probs [][]float64) (*Line, error) {
 	if m.RTL {
 		line.Chars = visualToLogical(line.Chars)
 	}
-	var b strings.Builder
-	for i, c := range line.Chars {
-		if i > 0 && (c.SpaceBefore || c.GapBefore >= SpaceGap) {
-			b.WriteByte(' ')
-		}
-		b.WriteString(c.Text)
-	}
-	line.Text = b.String()
+	line.Text = lineText(line.Chars)
 	return line, nil
 }
 

@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.5.0-rtl"
+const Version = "0.6.1-speed"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -189,18 +189,26 @@ func (s Stage) String() string {
 }
 
 // Bias is a grammar or lexicon hook for beam decoding: given the
-// text decoded so far on a line and a candidate next rune, it returns
-// a log-space bonus added to that path's score. Screenplay grammar
-// implements its closed sets this way (after "INT. ... -", DAY and
-// NIGHT get a bonus; elsewhere nothing does). The nonsense baseline
-// cannot use it yet and ignores it.
+// text decoded so far on a line (scan order; visual order for RTL
+// models) and a candidate next rune, it returns a log-space bonus
+// added to that path's score. Screenplay grammar implements its
+// closed sets this way (after "INT. ... -", DAY and NIGHT get a
+// bonus; elsewhere nothing does). The model engine applies it in
+// beam decoding (and as a per-step argmax adjustment at beam
+// width 1); the nonsense baseline and the template matcher cannot
+// use it and ignore it, honestly in Page.Warnings where a
+// dictionary is concerned.
 type Bias func(prefix string, next rune) float64
 
-// Options tunes one Read. The zero value is the default read.
-// Hint-like options (Alternatives, Charset, Blacklist, Bias, Lexicon,
-// Languages beyond the first) are accepted by the nonsense baseline
-// and ignored, honestly: it computes none of what they ask for.
-// Variables are exact configuration and are rejected while unknown.
+// Options tunes one Read. The zero value is the default read:
+// with a model, CTC greedy decoding, alternatives nil. Asking
+// for Alternatives, a BeamWidth above 1, or any scoring hook
+// (Bias, Dictionary/Lexicon, Charset, Blacklist) engages CTC
+// beam search in the model engine; hooks are never silently
+// ignored there. Hint-like options are accepted by the nonsense
+// baseline and ignored, honestly: it computes none of what they
+// ask for. Variables are exact configuration and are rejected
+// while unknown.
 type Options struct {
 	// DPI is the image's resolution in pixels per inch, 0 if unknown.
 	DPI float64
@@ -220,23 +228,38 @@ type Options struct {
 	// detects nothing under auto, and reads none of them.
 	Languages []string
 	// Alternatives is how many alternative readings per word are
-	// wanted: 0 for none, >0 for a top-n / beam width request.
+	// wanted: 0 for none. >0 engages beam decoding and fills
+	// Word.Alternatives top-n (score-ordered, Confidence = beam
+	// score mass); the beam width derives from it unless
+	// BeamWidth is set.
 	Alternatives int
+	// BeamWidth is the CTC beam width: 0 derives it (greedy
+	// when no alternatives or hooks are requested, else
+	// max(16, 2*(Alternatives+1)) capped at 64), 1 is greedy
+	// with hooks as per-step argmax adjustments, >1 is beam
+	// search even with no hooks.
+	BeamWidth int
 	// Charset whitelists runes the decoder may emit; "" is the
-	// model's own set.
+	// model's own set. A unichar with any rune outside the set
+	// is never emitted. Engages beam decoding.
 	Charset string
-	// Blacklist forbids runes the decoder may not emit.
+	// Blacklist forbids runes the decoder may not emit: a
+	// unichar containing one is never emitted. Engages beam
+	// decoding.
 	Blacklist string
 	// Segment is the segmentation mode; SegmentAuto by default.
 	Segment SegmentMode
 	// Bias is a grammar hook for decoding; nil for none.
+	// Engages beam decoding.
 	Bias Bias
 	// Dictionary is the word list for this read, overriding
-	// OCR.Dictionary. Composition during beam decoding
-	// (designed; the decoder is not built yet): path score =
-	// image evidence + Dictionary.Bonus(word) at word
-	// boundaries + Bias(prefix, next) per rune. The baseline
-	// names it in Page.Warnings and claims no effect.
+	// OCR.Dictionary. Composition during beam decoding: path
+	// score = image evidence + dictionary bonus at word
+	// completion (BonusIn for one language, WeightedBonus for
+	// several, Bonus when no language is known; headword
+	// variants tried, edge punctuation stripped) + Bias(prefix,
+	// next) per rune. The baseline names it in Page.Warnings
+	// and claims no effect.
 	Dictionary *Dictionary
 	// Lexicon is the document's known vocabulary — names, terms,
 	// glossary — biasing decoding towards these words. It is
@@ -319,6 +342,12 @@ func (opts *Options) validate(bounds image.Rectangle) error {
 	if !opts.Segment.valid() {
 		return fmt.Errorf("%w: segment mode %d", ErrInvalidOptions, int(opts.Segment))
 	}
+	if opts.Alternatives < 0 {
+		return fmt.Errorf("%w: alternatives %d", ErrInvalidOptions, opts.Alternatives)
+	}
+	if opts.BeamWidth < 0 {
+		return fmt.Errorf("%w: beam width %d", ErrInvalidOptions, opts.BeamWidth)
+	}
 	for _, lang := range opts.Languages {
 		if strings.TrimSpace(lang) == "" {
 			return fmt.Errorf("%w: empty language name", ErrInvalidOptions)
@@ -384,9 +413,11 @@ type Orientation struct {
 // With a supplied LSTM model the real engine recognises: a
 // line-shaped area as one line, a page through layout (found
 // line segments, columns split at wide gaps, regions at
-// paragraph gaps) — words, char boxes, softmax confidences,
-// alternatives nil (greedy). Without a model the nonsense
-// baseline finds the ink bounding box, puts one word —
+// paragraph gaps) — words, char boxes, softmax confidences;
+// greedy by default (alternatives nil), beam search with
+// word alternatives when Options asks (see Options). Without
+// a model the nonsense baseline finds the ink bounding box,
+// puts one word —
 // "tompouce", confidence 0 — over it, and says so in Warnings.
 func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, error) {
 	o.mu.Lock()
@@ -675,7 +706,7 @@ func inkBoxIn(img image.Image, area image.Rectangle) (image.Rectangle, bool) {
 	found := false
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
-			if !isInk(img.At(x, y)) {
+			if !inkAt(img, x, y) {
 				continue
 			}
 			if !found {
@@ -691,13 +722,49 @@ func inkBoxIn(img image.Image, area image.Rectangle) (image.Rectangle, bool) {
 
 func isInk(c color.Color) bool {
 	r, g, bl, a := c.RGBA()
+	return inkRGBA(r, g, bl, a)
+}
+
+func inkRGBA(r, g, bl, a uint32) bool {
 	if a == 0 {
 		return false
 	}
 	// Luminance in 16-bit space; ink is darker than mid-grey.
 	// Un-premultiply roughly by comparing against alpha.
-	lum := (299*uint32(r) + 587*uint32(g) + 114*uint32(bl)) / 1000
-	return lum*2 < uint32(a)
+	lum := (299*r + 587*g + 114*bl) / 1000
+	return lum*2 < a
+}
+
+// inkAt is isInk(img.At(x, y)) without the interface-boxing
+// allocation At costs per pixel on the common concrete image
+// types (a page scan is ~10^6 pixels; At was 96% of all
+// allocations in a page read). Arithmetic replicates each
+// type's RGBA() exactly, so results are identical; other
+// types fall back to At.
+func inkAt(img image.Image, x, y int) bool {
+	switch im := img.(type) {
+	case *image.RGBA:
+		i := im.PixOffset(x, y)
+		r, g, bl, a := im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3]
+		return inkRGBA(uint32(r)|uint32(r)<<8, uint32(g)|uint32(g)<<8,
+			uint32(bl)|uint32(bl)<<8, uint32(a)|uint32(a)<<8)
+	case *image.NRGBA:
+		i := im.PixOffset(x, y)
+		r, g, bl, a := uint32(im.Pix[i]), uint32(im.Pix[i+1]), uint32(im.Pix[i+2]), uint32(im.Pix[i+3])
+		r |= r << 8
+		g |= g << 8
+		bl |= bl << 8
+		a |= a << 8
+		r = r * a / 0xffff
+		g = g * a / 0xffff
+		bl = bl * a / 0xffff
+		return inkRGBA(r, g, bl, a)
+	case *image.Gray:
+		v := uint32(im.Pix[im.PixOffset(x, y)])
+		v |= v << 8
+		return inkRGBA(v, v, v, 0xffff)
+	}
+	return isInk(img.At(x, y))
 }
 
 // defaultBox is where the nonsense word sits on a blank page: a
