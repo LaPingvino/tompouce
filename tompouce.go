@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.3.0-layout"
+const Version = "0.4.0-sitelen-dual"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -260,11 +260,61 @@ type Options struct {
 	// Profile is a reference-sheet profile for this read only,
 	// overriding OCR.Profile.
 	Profile *Profile
+	// OutputForm selects the primary text rendering when a
+	// script has both a transcription and its own encoding
+	// (sitelen pona: Latin words vs UCSUR private-use
+	// codepoints). The structured Page always carries both
+	// forms as evidence (Word.Transcription, Word.ScriptText);
+	// this chooses what Word.Text, Page.Text and Page.HOCR
+	// render. OutputTranscription (default) and OutputBoth
+	// render transcription; OutputScript renders script text.
+	OutputForm OutputForm
+}
+
+// OutputForm is the primary text rendering for scripts with
+// both a transcription and a native encoding. See
+// Options.OutputForm.
+type OutputForm int
+
+const (
+	// OutputTranscription renders Latin transcription
+	// (sitelen pona words). The default.
+	OutputTranscription OutputForm = iota
+	// OutputScript renders the script's own encoding
+	// (sitelen pona UCSUR PUA codepoints, U+F1900..).
+	OutputScript
+	// OutputBoth renders transcription as primary text and
+	// guarantees the script form alongside it in
+	// Word/Char.ScriptText and Page.ScriptText. The
+	// structured evidence carries both forms in every mode;
+	// Both states the intent explicitly for consumers that
+	// store/search both (fonts and sitelen corpora want PUA,
+	// everyone else wants Latin).
+	OutputBoth
+)
+
+func (f OutputForm) valid() bool {
+	return f >= OutputTranscription && f <= OutputBoth
+}
+
+func (f OutputForm) String() string {
+	switch f {
+	case OutputTranscription:
+		return "transcription"
+	case OutputScript:
+		return "script"
+	case OutputBoth:
+		return "both"
+	}
+	return "unknown"
 }
 
 func (opts *Options) validate(bounds image.Rectangle) error {
 	if opts == nil {
 		return nil
+	}
+	if !opts.OutputForm.valid() {
+		return fmt.Errorf("%w: output form %d", ErrInvalidOptions, int(opts.OutputForm))
 	}
 	if !opts.Segment.valid() {
 		return fmt.Errorf("%w: segment mode %d", ErrInvalidOptions, int(opts.Segment))

@@ -77,7 +77,7 @@ func TestSitelenPonaPackRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Latin transcription, never PUA runes; the drawn X is □.
+	// Default: Latin transcription; the drawn X is □.
 	if got, want := page.Text(), "toki pona li pona\njan li sitelen e lipu □\n"; got != want {
 		t.Errorf("read = %q, want %q (warnings %v)", got, want, page.Warnings)
 	}
@@ -241,5 +241,105 @@ func TestSitelenReadRouting(t *testing.T) {
 	pack, ok = tompouce.PackFor("tok-Qabp")
 	if !ok || pack.Language != "tok-Qabp" || pack.Profile.Union {
 		t.Errorf("PackFor(tok-Qabp) = %q union %v, %v", pack.Language, pack.Profile != nil && pack.Profile.Union, ok)
+	}
+}
+
+func TestSitelenDualOutput(t *testing.T) {
+	pack, err := tompouce.SitelenPonaPack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open("testdata/sitelen-pona-page.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := tompouce.SitelenPonaCodepoints()
+	if len(cp) != 148 || len(tompouce.SitelenPonaWords()) != 148 {
+		t.Fatalf("mapping table %d/%d, want 148/148", len(cp), len(tompouce.SitelenPonaWords()))
+	}
+	pua := func(words ...string) string {
+		var rs []rune
+		for _, w := range words {
+			if w == "□" {
+				rs = append(rs, '□')
+			} else {
+				rs = append(rs, cp[w])
+			}
+		}
+		parts := make([]string, len(rs))
+		for i, r := range rs {
+			parts[i] = string(r)
+		}
+		return strings.Join(parts, " ")
+	}
+	wantLatin := "toki pona li pona\njan li sitelen e lipu □\n"
+	wantPUA := pua("toki", "pona", "li", "pona") + "\n" +
+		pua("jan", "li", "sitelen", "e", "lipu", "□") + "\n"
+
+	for _, tc := range []struct {
+		form     tompouce.OutputForm
+		wantText string
+	}{
+		{tompouce.OutputTranscription, wantLatin},
+		{tompouce.OutputScript, wantPUA},
+		{tompouce.OutputBoth, wantLatin},
+	} {
+		opts := pack.Options()
+		opts.OutputForm = tc.form
+		page, err := tompouce.New().Read(context.Background(), img, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Text() != tc.wantText {
+			t.Errorf("form %s Text = %q, want %q", tc.form, page.Text(), tc.wantText)
+		}
+		if page.ScriptText() != wantPUA {
+			t.Errorf("form %s ScriptText = %q, want %q", tc.form, page.ScriptText(), wantPUA)
+		}
+		if page.OutputForm != tc.form || page.Language != "tok-Qabp" {
+			t.Errorf("form %s page form/lang = %s/%q", tc.form, page.OutputForm, page.Language)
+		}
+		w := page.Words()[0]
+		if w.Transcription != "toki" || w.ScriptText != string(cp["toki"]) {
+			t.Errorf("form %s word0 both = %q/%q", tc.form, w.Transcription, w.ScriptText)
+		}
+		if !strings.Contains(page.HOCR(), "lang=\"tok-Qabp\"") {
+			t.Errorf("form %s hOCR lang missing tok-Qabp", tc.form)
+		}
+	}
+	// Invalid form errors.
+	opts := pack.Options()
+	opts.OutputForm = tompouce.OutputForm(99)
+	if _, err := tompouce.New().Read(context.Background(), img, opts); err == nil {
+		t.Error("invalid OutputForm accepted")
+	}
+}
+
+func TestSitelenConversionRoundTrip(t *testing.T) {
+	latin := "toki pona li pona\njan li sitelen e lipu"
+	pua := tompouce.LatinToSitelenPona(latin)
+	if strings.Contains(pua, "toki") {
+		t.Errorf("PUA still contains Latin word: %q", pua)
+	}
+	if got := tompouce.SitelenPonaToLatin(pua); got != latin {
+		t.Errorf("round trip = %q, want %q", got, latin)
+	}
+	// Controls round-trip as ASCII equivalents.
+	ctrl := "ma [kanata] pi (toki pona):"
+	if got := tompouce.SitelenPonaToLatin(tompouce.LatinToSitelenPona(ctrl)); got != ctrl {
+		t.Errorf("control round trip = %q, want %q", got, ctrl)
+	}
+	// Unknown PUA and unknown Latin words preserved, not dropped.
+	unknown := string(rune(0xF19FF))
+	if got := tompouce.SitelenPonaToLatin(unknown); got != unknown {
+		t.Errorf("unknown PUA = %q, want preserved %q", got, unknown)
+	}
+	if got := tompouce.LatinToSitelenPona("Kanata"); got != "Kanata" {
+		t.Errorf("unknown word = %q, want preserved", got)
 	}
 }

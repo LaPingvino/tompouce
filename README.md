@@ -348,8 +348,7 @@ proves attribution, mixed pages and restriction today.
 `SitelenPonaPack()` (also `PackFor("tok-Qabp")`) bundles a
 reference-sheet profile learned from nasin-nanpa 4.0.2 UCSUR
 (jan Itan, MIT) — 148 word glyphs at UCSUR codepoints
-U+F1900.., each glossed to its Toki Pona word, so reads
-return Latin transcription, never PUA runes — plus a uniform
+U+F1900.., each glossed to its Toki Pona word — plus a uniform
 148-word dictionary (pu core public domain; sona Linku usage
 weights are CC BY-SA and deliberately not bundled). The
 profile generalises the reference-sheet path: `Reference`
@@ -364,6 +363,29 @@ long pi, stacked/scaled compounds and glyph variants not
 handled; handwriting unproven; tightly-set text can cluster
 neighbouring glyphs together. Provenance and regeneration:
 `profiles/README.md`.
+
+Dual output: we might need both. Reads carry both forms as
+structured evidence always (`Word.Transcription` +
+`Word.ScriptText`, likewise `Char`/`Alternative`), and
+`Options.OutputForm` picks the primary rendering:
+`OutputTranscription` (default) Latin words,
+`OutputScript` UCSUR private-use codepoints (U+F1900..,
+[Under-ConScript Unicode Registry](https://www.kreativekorp.com/ucsur/charts/sitelen.html)),
+`OutputBoth` transcription primary with script alongside.
+`Page.Text()`/`Page.HOCR()` follow the form (hOCR
+`lang="tok-Qabp"` either way); `Page.ScriptText()` always
+renders PUA. PUA is what sitelen fonts render and sitelen
+corpora search; Latin is for everyone else. The word↔codepoint
+table is exported (`SitelenPonaCodepoints`/`SitelenPonaWords`,
+148 glyphs) with conversion helpers
+(`LatinToSitelenPona`/`SitelenPonaToLatin`, unknown words and
+unprofiled PUA preserved, never dropped). UCSUR also assigns
+format controls (cartouche/long-glyph start/end, stacking and
+scaling joiners, middle dot, colon — named constants
+`SitelenCartoucheStart` etc.) and word glyphs beyond the
+font's 148; the profile does not read those yet, so OCR
+cannot produce them, but PUA text containing them round-trips
+through the helpers.
 
 ## Scoring tool
 

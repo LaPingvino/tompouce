@@ -72,7 +72,11 @@ type Page struct {
 	Quality Quality
 	// Regions are the page's regions in reading order (see
 	// Region.Order). This is the primary shape; Lines flattens it.
-	Regions []Region
+	// OutputForm is the primary rendering this page was read
+	// with (Options.OutputForm): Text and HOCR follow it;
+	// ScriptText always renders the script form when present.
+	OutputForm OutputForm
+	Regions    []Region
 	// Graphics are non-text elements found on the page (pictures,
 	// rules, table grids) for the consumer to crop or structure.
 	// Nil means none computed or none found; the baseline computes
@@ -252,7 +256,17 @@ type Style struct {
 
 // Word is one recognised word, with its evidence.
 type Word struct {
+	// Text is the primary rendering (Options.OutputForm):
+	// transcription by default, script encoding under
+	// OutputScript.
 	Text string
+	// Transcription is the Latin transcription, when the
+	// script has one distinct from Text (sitelen pona word).
+	// "" when not applicable or not computed.
+	Transcription string
+	// ScriptText is the script's own encoding (sitelen pona
+	// UCSUR PUA codepoints). "" when not applicable.
+	ScriptText string
 	// Box is the word's bounding box in page pixels.
 	Box image.Rectangle
 	// Confidence is the engine's confidence, 0..1 (not hOCR's
@@ -292,7 +306,12 @@ type Word struct {
 // Char is one recognised character (grapheme-ish: Text may hold more
 // than one rune for scripts that need it).
 type Char struct {
-	Text string
+	// Text is the primary rendering; Transcription and
+	// ScriptText carry both forms when they differ (a
+	// sitelen pona glyph: word vs UCSUR codepoint).
+	Text          string
+	Transcription string
+	ScriptText    string
 	// Box is the character's bounding box in page pixels.
 	Box image.Rectangle
 	// Confidence is 0..1; 0 means no confidence is claimed.
@@ -305,6 +324,10 @@ type Char struct {
 // Alternative is another reading the decoder considered.
 type Alternative struct {
 	Text string
+	// Transcription and ScriptText carry both forms when
+	// they differ, as on Char.
+	Transcription string
+	ScriptText    string
 	// Score is the decoder score, log-space when the engine is real.
 	Score float64
 	// Confidence is 0..1; 0 means no confidence is claimed.
@@ -366,6 +389,39 @@ func (p *Page) Text() string {
 			b.WriteString(w.Text)
 		}
 		if len(l.Words) > 0 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// ScriptText is the line in the script's own encoding
+// (sitelen pona UCSUR PUA), words spaced as in Text. Words
+// without a script form contribute their Text.
+func (l Line) ScriptText() string {
+	var b strings.Builder
+	for i, w := range l.Words {
+		if i > 0 && !l.Words[i-1].NoSpaceAfter {
+			b.WriteByte(' ')
+		}
+		if w.ScriptText != "" {
+			b.WriteString(w.ScriptText)
+		} else {
+			b.WriteString(w.Text)
+		}
+	}
+	return b.String()
+}
+
+// ScriptText is the page in the script's own encoding,
+// line-broken like Text, whatever OutputForm the page was
+// read with. For sitelen pona this is UCSUR PUA text: what
+// sitelen fonts render and sitelen corpora search.
+func (p *Page) ScriptText() string {
+	var b strings.Builder
+	for _, l := range p.Lines() {
+		if len(l.Words) > 0 {
+			b.WriteString(l.ScriptText())
 			b.WriteByte('\n')
 		}
 	}

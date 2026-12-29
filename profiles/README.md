@@ -10,7 +10,8 @@ embedded by `SitelenPonaPack()` in `sitelen.go`.
 - **Glyphs:** 148 word glyphs at UCSUR private-use codepoints
   U+F1900.. (word list in `tok-qabp-words.tsv`, mapping taken
   from the font's glyph names), each glossed to its Toki Pona
-  word so reads return Latin transcription, never PUA runes.
+  word; reads return Latin transcription by default, UCSUR
+  PUA under `OutputScript`, both as structured evidence.
 - **Font:** nasin-nanpa 4.0.2 UCSUR by jan Itan, **MIT licence**
   (checked at source, github.com/ETBCOR/nasin-nanpa, LICENSE
   "Copyright (c) 2022 jan Itan"). Release asset

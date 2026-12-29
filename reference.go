@@ -616,6 +616,11 @@ func (c candidate) text(p *Profile) string {
 	return p.gloss(c.r)
 }
 
+// scriptText is the candidate's own encoding: the glyph rune
+// itself (sitelen pona UCSUR codepoint), distinct from its
+// gloss transcription when the profile glosses.
+func (c candidate) scriptText() string { return string(c.r) }
+
 func (p *Profile) match(g glyph, allowed map[rune]bool) []candidate {
 	bm := normalise(g)
 	asp := aspect(g.box)
@@ -777,19 +782,36 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		}
 		cands := p.match(g, allowed)
 		ch := Char{Box: g.box, Alternatives: []Alternative{}}
+		// Both forms are evidence; OutputForm picks primary.
+		primary := func(transcription, script string) string {
+			if opts != nil && opts.OutputForm == OutputScript && script != "" {
+				return script
+			}
+			return transcription
+		}
+		alt := func(c candidate) Alternative {
+			return Alternative{
+				Text:          primary(c.text(p), c.scriptText()),
+				Transcription: c.text(p),
+				ScriptText:    c.scriptText(),
+				Score:         -c.dist, Confidence: 1 - c.dist,
+			}
+		}
 		if len(cands) == 0 || cands[0].dist > unknownDistance {
 			ch.Text = "□"
+			ch.Transcription = "□"
+			ch.ScriptText = "□"
 			unknown++
 			if len(cands) > 0 {
 				ch.Confidence = (1 - cands[0].dist) * 0.5
 			}
 			for _, c := range cands[:min(nAlt, len(cands))] {
-				ch.Alternatives = append(ch.Alternatives, Alternative{
-					Text: c.text(p), Score: -c.dist, Confidence: 1 - c.dist,
-				})
+				ch.Alternatives = append(ch.Alternatives, alt(c))
 			}
 		} else {
-			ch.Text = cands[0].text(p)
+			ch.Transcription = cands[0].text(p)
+			ch.ScriptText = cands[0].scriptText()
+			ch.Text = primary(ch.Transcription, ch.ScriptText)
 			ch.Confidence = 1 - cands[0].dist
 			matched++
 			if cands[0].system != "" {
@@ -798,9 +820,7 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 			}
 			rest := cands[1:]
 			for _, c := range rest[:min(nAlt, len(rest))] {
-				ch.Alternatives = append(ch.Alternatives, Alternative{
-					Text: c.text(p), Score: -c.dist, Confidence: 1 - c.dist,
-				})
+				ch.Alternatives = append(ch.Alternatives, alt(c))
 			}
 		}
 		if word == nil {
@@ -811,6 +831,8 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 			word = &Word{Box: g.box, Lang: lang}
 		}
 		word.Text += ch.Text
+		word.Transcription += ch.Transcription
+		word.ScriptText += ch.ScriptText
 		word.Box = word.Box.Union(g.box)
 		word.Chars = append(word.Chars, ch)
 		cur.Box = cur.Box.Union(g.box)
@@ -862,6 +884,9 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		DPI:      opts.dpi(),
 		Language: pageLang,
 		Warnings: warnings,
+	}
+	if opts != nil {
+		page.OutputForm = opts.OutputForm
 	}
 	if len(lines) > 0 {
 		box := lines[0].Box
