@@ -114,9 +114,18 @@ func LoadModel(data []byte) (*Model, error) {
 		XScale: root.XScaleFactor(), Version: f.VersionString(),
 	}
 	for _, n := range root.Flatten() {
-		if n.Type == "Input" && n.Shape != nil {
+		if n.Type == "Input" && n.Shape != nil && m.InputHeight == 0 {
 			m.InputHeight = n.Shape.Height
-			break
+		}
+		// Dequantize once at load: the forward pass then dots
+		// plain float64 rows instead of re-deriving every
+		// weight (bounds check + int8*scale) per multiply,
+		// and concurrent line recognition only reads them.
+		if n.Matrix != nil {
+			n.Matrix.Dequantized()
+		}
+		for _, g := range n.Gates {
+			g.Matrix.Dequantized()
 		}
 	}
 	if m.InputHeight <= 0 {
@@ -283,13 +292,11 @@ func fullyConnected(n *traineddata.Node, in *grid) (*grid, error) {
 		return nil, fmt.Errorf("lstm: %s %q wants %d inputs, got depth %d", n.Type, n.Name, n.Inputs, in.depth)
 	}
 	out := newGrid(in.w, in.h, n.Outputs)
-	src := make([]float64, in.depth)
+	row := make([]float64, n.Outputs)
 	for y := 0; y < in.h; y++ {
 		for x := 0; x < in.w; x++ {
-			for d := 0; d < in.depth; d++ {
-				src[d] = in.at(x, y, d)
-			}
-			row := matVec(n.Matrix, src)
+			src := in.data[(y*in.w+x)*in.depth : (y*in.w+x+1)*in.depth]
+			matVecInto(row, n.Matrix, src)
 			switch n.Type {
 			case "Tanh":
 				for i := range row {
@@ -308,26 +315,50 @@ func fullyConnected(n *traineddata.Node, in *grid) (*grid, error) {
 			case "Softmax":
 				softmax(row)
 			}
-			for d, v := range row {
-				out.set(x, y, d, v)
-			}
+			copy(out.data[(y*out.w+x)*out.depth:(y*out.w+x+1)*out.depth], row)
 		}
 	}
 	return out, nil
 }
 
-// matVec is WeightMatrix::MatrixDotVector in float: row dot
-// source, plus the bias in the last column.
-func matVec(m *traineddata.Matrix, src []float64) []float64 {
-	out := make([]float64, m.Rows)
-	for r := 0; r < m.Rows; r++ {
-		sum := m.Weight(r, m.Cols-1)
-		for c, v := range src {
-			sum += m.Weight(r, c) * v
+// matVecInto is WeightMatrix::MatrixDotVector in float: row
+// dot source, plus the bias in the last column, written into
+// out (len == m.Rows) so the per-timestep path allocates
+// nothing. LoadModel dequantizes the weights up front so the
+// inner loop is a plain float64 dot over a row slice, four
+// accumulators wide for instruction-level parallelism. That
+// reassociates the sum, so probabilities can differ from the
+// naive ascending loop in the last ulps; measured output
+// (text, boxes, rounded confidences, ratchet) is unchanged,
+// and Version is bumped for the ulps.
+func matVecInto(out []float64, m *traineddata.Matrix, src []float64) {
+	w := m.Floats
+	if w == nil { // matrix not dequantized (direct construction)
+		for r := 0; r < m.Rows; r++ {
+			sum := m.Weight(r, m.Cols-1)
+			for c, v := range src {
+				sum += m.Weight(r, c) * v
+			}
+			out[r] = sum
 		}
-		out[r] = sum
+		return
 	}
-	return out
+	cols := m.Cols
+	for r := 0; r < m.Rows; r++ {
+		row := w[r*cols : r*cols+cols]
+		s0, s1, s2, s3 := row[cols-1], 0.0, 0.0, 0.0
+		c := 0
+		for ; c+4 <= len(src); c += 4 {
+			s0 += row[c] * src[c]
+			s1 += row[c+1] * src[c+1]
+			s2 += row[c+2] * src[c+2]
+			s3 += row[c+3] * src[c+3]
+		}
+		for ; c < len(src); c++ {
+			s0 += row[c] * src[c]
+		}
+		out[r] = (s0 + s1) + (s2 + s3)
+	}
 }
 
 func logistic(x float64) float64 { return 1 / (1 + math.Exp(-x)) }
@@ -400,18 +431,20 @@ func lstmForward(n *traineddata.Node, in *grid, summary bool) (*grid, error) {
 	}
 	out := newGrid(ow, in.h, ns)
 	src := make([]float64, n.Inputs+ns)
+	ci := make([]float64, ns)
+	gi := make([]float64, ns)
+	gf := make([]float64, ns)
+	go_ := make([]float64, ns)
 	for y := 0; y < in.h; y++ {
 		state := make([]float64, ns)
 		prev := make([]float64, ns)
 		for x := 0; x < in.w; x++ {
-			for d := 0; d < in.depth; d++ {
-				src[d] = in.at(x, y, d)
-			}
+			copy(src, in.data[(y*in.w+x)*in.depth:(y*in.w+x+1)*in.depth])
 			copy(src[in.depth:], prev)
-			ci := matVec(gates["CI"], src)
-			gi := matVec(gates["GI"], src)
-			gf := matVec(gates["GF1"], src)
-			go_ := matVec(gates["GO"], src)
+			matVecInto(ci, gates["CI"], src)
+			matVecInto(gi, gates["GI"], src)
+			matVecInto(gf, gates["GF1"], src)
+			matVecInto(go_, gates["GO"], src)
 			for i := 0; i < ns; i++ {
 				state[i] = logistic(gf[i])*state[i] + logistic(gi[i])*math.Tanh(ci[i])
 				if state[i] > 100 {

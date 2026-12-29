@@ -108,6 +108,41 @@ stray punctuation/quote emissions on degraded lines; a
 within-charset confusion (`jan` → `ian`) stays, honestly —
 charset restricts the alphabet, it is not a dictionary.
 
+Speed (2026-12-29, fixture page + eng, this VM: 4 vCPU
+visible, ~1.5 CPU quota, so wall times are quota-bound and
+user time is the steadier number). Profile first: cold and
+warm reads cost the same — model parse is milliseconds and
+dictionary extraction is **not** on the load path (it is
+explicit `ModelDictionary`, ~2.8s for eng's 338,080 words,
+benchmarked so it stays that way; only `-inspect` and
+callers who ask pay it). The read itself was 87% `matVec`,
+60% of all CPU in `Matrix.Weight` re-deriving
+`int8 * scale` with bounds checks per multiply, plus an
+allocation per gate per timestep and ~10⁶ interface-boxing
+`image.At` allocations per page. Fixes: weights dequantized
+once at load (`Matrix.Dequantized`, exact values), dot
+product over row slices with four accumulators into reused
+buffers (reassociated sum: probabilities may move in the
+last ulps, hence the version bump; text/boxes/rounded
+confidences measured identical), line segments recognised
+in parallel by index (deterministic order; a caller `Bias`
+func keeps the read serial, its thread-safety is the
+caller's unknown), and `Pix`-direct pixel reads for
+RGBA/NRGBA/Gray replicating `RGBA()` arithmetic exactly.
+
+| measure (same machine, interleaved A/B) | before | after |
+|---|---|---|
+| CLI cold page, wall median of 7 | 2.39s | 0.71s |
+| CLI cold page, user median of 7 | 1.63s | 0.64s |
+| `BenchmarkReadPageWarm` | 2.99s/op, 109MB, 1,220,207 allocs | 0.90s/op, 47MB, 5,593 allocs |
+| `BenchmarkReadPageCold` | 3.41s/op | 0.79s/op |
+
+Accuracy unchanged exactly: ratchet F1 0.971 / CER 0.023,
+oracle lines 10/12 exact (CER 0.076), fixture hOCR
+byte-identical except the version meta line. Remaining
+bytes are mostly per-layer activation grids; remaining CPU
+is the dot product itself.
+
 ## API
 
 Built for optimal InQuire functioning first, engine growing around
@@ -185,7 +220,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   `DetectOrientation` is its subset. Honest zero from the baseline.
 - Concurrency: one `OCR` is safe for concurrent calls (mutex
   serialises), `Close` idempotent, read-after-close reopens —
-  ocrwasm's contract.
+  ocrwasm's contract. Inside one page read, line segments
+  recognise in parallel (deterministic, by index) unless a
+  `Bias` func is supplied.
 - Sentinel errors: `ErrNoImage`, `ErrInvalidOptions`,
   `ErrUnknownVariable`.
 

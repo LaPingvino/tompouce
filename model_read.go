@@ -16,8 +16,10 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -401,25 +403,57 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	lang := o.modelLang(opts, m)
 	plan := o.decodePlan(opts, m, lang)
 	found := findLines(img, area)
-	lines := make([]Line, 0, len(found))
+	lines := make([]Line, len(found))
 	failed := 0
-	for _, fl := range found {
-		h := fl.Band.Dy()
-		padX, padY := max(2, h/3), max(4, 4*h/7)
-		crop := image.Rect(fl.Box.Min.X-padX, fl.Box.Min.Y-padY,
-			fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(area)
-		words, err := recognizeWords(m, img, crop, fl.Box, plan)
-		if err != nil {
-			failed++
-			words = nil
-		}
-		lines = append(lines, Line{
-			Box:       fl.Box,
-			Direction: modelDirection(m),
-			Lang:      lang,
-			Words:     words,
-		})
+	// Line segments are independent and the model is read-only
+	// after load (weights dequantized in LoadModel), so
+	// recognise them in parallel; results land by index, so
+	// reading order and output are deterministic regardless of
+	// scheduling. A caller Bias func is the one hook whose
+	// thread-safety we cannot know, so a read with Bias stays
+	// serial rather than silently changing its contract; the
+	// dictionary/charset hooks are read-only closures.
+	workers := min(runtime.GOMAXPROCS(0), len(found))
+	if plan.opts.Bias != nil {
+		workers = 1
 	}
+	if workers < 1 {
+		workers = 1
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				fl := found[i]
+				h := fl.Band.Dy()
+				padX, padY := max(2, h/3), max(4, 4*h/7)
+				crop := image.Rect(fl.Box.Min.X-padX, fl.Box.Min.Y-padY,
+					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(area)
+				words, err := recognizeWords(m, img, crop, fl.Box, plan)
+				if err != nil {
+					mu.Lock()
+					failed++
+					mu.Unlock()
+					words = nil
+				}
+				lines[i] = Line{
+					Box:       fl.Box,
+					Direction: modelDirection(m),
+					Lang:      lang,
+					Words:     words,
+				}
+			}
+		}()
+	}
+	for i := range found {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (clean scans, no skew correction, tables/graphics not classified)",
 	}

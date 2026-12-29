@@ -108,6 +108,26 @@ func (m *Matrix) Weight(row, col int) float64 {
 	return m.Floats[i]
 }
 
+// Dequantized returns the matrix as row-major float64 weights,
+// computing and caching them in Floats on first call for an
+// int8 matrix. Values are exactly Weight(row, col) per entry.
+// Not safe for concurrent first calls; callers that run the
+// matrix concurrently dequantize once at load time.
+func (m *Matrix) Dequantized() []float64 {
+	if m.Floats != nil {
+		return m.Floats
+	}
+	m.Floats = make([]float64, m.Rows*m.Cols)
+	for r := 0; r < m.Rows; r++ {
+		scale := m.Scales[r]
+		row := m.Floats[r*m.Cols : (r+1)*m.Cols]
+		for c, v := range m.Int8[r*m.Cols : (r+1)*m.Cols] {
+			row[c] = float64(v) * scale
+		}
+	}
+	return m.Floats
+}
+
 // Gate is one LSTM gate matrix, named in serialization order.
 type Gate struct {
 	Name   string // CI, GI, GF1, GFS, GO

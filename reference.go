@@ -386,7 +386,7 @@ func segmentGlyphs(img image.Image, area image.Rectangle, dir Direction, cluster
 	ink := map[image.Point]bool{}
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		for x := area.Min.X; x < area.Max.X; x++ {
-			if isInk(img.At(x, y)) {
+			if inkAt(img, x, y) {
 				ink[image.Pt(x, y)] = true
 			}
 		}

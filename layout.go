@@ -54,7 +54,7 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 	rowInk := make([]int, h)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			if isInk(img.At(b.Min.X+x, b.Min.Y+y)) {
+			if inkAt(img, b.Min.X+x, b.Min.Y+y) {
 				ink[y*w+x] = true
 				rowInk[y]++
 			}

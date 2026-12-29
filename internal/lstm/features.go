@@ -136,11 +136,7 @@ func ExtractLine(img image.Image, height, xScale int) (*Tensor, error) {
 	}
 
 	grey := make([]float64, sw*sh)
-	for y := 0; y < sh; y++ {
-		for x := 0; x < sw; x++ {
-			grey[y*sw+x] = greyAt(img, b.Min.X+x, b.Min.Y+y)
-		}
-	}
+	fillGrey(grey, img, b)
 	scaled := resample(grey, sw, sh, width, height)
 
 	black, white := blackWhite(scaled, width, height)
@@ -175,10 +171,62 @@ func ExtractEngLine(img image.Image) (*Tensor, error) {
 // over white, then 299/587/114 luminance.
 func greyAt(img image.Image, x, y int) float64 {
 	r, g, bl, a := img.At(x, y).RGBA() // 16-bit, premultiplied
+	return greyRGBA(r, g, bl, a)
+}
+
+func greyRGBA(r, g, bl, a uint32) float64 {
 	// Composite over white: out = premultiplied + (1-alpha)*white.
 	inv := float64(0xffff - a)
 	lum := (299*float64(r) + 587*float64(g) + 114*float64(bl)) / 1000
 	return (lum + inv) / 0xffff * 255
+}
+
+// fillGrey fills grey (row-major over bounds b) with greyAt
+// values, reading Pix directly for the common concrete types
+// instead of paying an interface-boxing At allocation per
+// pixel. Arithmetic replicates each type's RGBA() exactly.
+func fillGrey(grey []float64, img image.Image, b image.Rectangle) {
+	sw := b.Dx()
+	switch im := img.(type) {
+	case *image.RGBA:
+		for y := 0; y < b.Dy(); y++ {
+			i := im.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := 0; x < sw; x++ {
+				r, g, bl, a := im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3]
+				grey[y*sw+x] = greyRGBA(uint32(r)|uint32(r)<<8, uint32(g)|uint32(g)<<8,
+					uint32(bl)|uint32(bl)<<8, uint32(a)|uint32(a)<<8)
+				i += 4
+			}
+		}
+	case *image.NRGBA:
+		for y := 0; y < b.Dy(); y++ {
+			i := im.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := 0; x < sw; x++ {
+				r, g, bl, a := uint32(im.Pix[i]), uint32(im.Pix[i+1]), uint32(im.Pix[i+2]), uint32(im.Pix[i+3])
+				r |= r << 8
+				g |= g << 8
+				bl |= bl << 8
+				a |= a << 8
+				grey[y*sw+x] = greyRGBA(r*a/0xffff, g*a/0xffff, bl*a/0xffff, a)
+				i += 4
+			}
+		}
+	case *image.Gray:
+		for y := 0; y < b.Dy(); y++ {
+			i := im.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := 0; x < sw; x++ {
+				v := uint32(im.Pix[i+x])
+				v |= v << 8
+				grey[y*sw+x] = greyRGBA(v, v, v, 0xffff)
+			}
+		}
+	default:
+		for y := 0; y < b.Dy(); y++ {
+			for x := 0; x < sw; x++ {
+				grey[y*sw+x] = greyAt(img, b.Min.X+x, b.Min.Y+y)
+			}
+		}
+	}
 }
 
 // resample area-weights src (sw x sh) onto dw x dh: each
