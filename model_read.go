@@ -363,6 +363,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	if err != nil {
 		return nil, false, err
 	}
+	opts.recogniseDone(1, 1)
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + ", single line",
 	}
@@ -421,8 +422,15 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		workers = 1
 	}
 	jobs := make(chan int)
+	// Completions come back on a channel buffered for every
+	// line, and Progress/Yield fire here on the caller's
+	// goroutine as each segment completes: callbacks are
+	// never concurrent, linesDone is strictly increasing,
+	// and a Yield that blocks (browser sleep) stalls only
+	// the reporting, never a worker — workers deposit their
+	// completion and move on, so nothing leaks.
+	done := make(chan bool, len(found)) // per line: failed?
 	var wg sync.WaitGroup
-	var mu sync.Mutex
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
@@ -435,9 +443,6 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(area)
 				words, err := recognizeWords(m, img, crop, fl.Box, plan)
 				if err != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
 					words = nil
 				}
 				lines[i] = Line{
@@ -446,13 +451,30 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					Lang:      lang,
 					Words:     words,
 				}
+				done <- err != nil
 			}
 		}()
 	}
-	for i := range found {
-		jobs <- i
+	// Feed from a goroutine so this goroutine is free to
+	// receive completions (and yield) as lines land, rather
+	// than after the last job is dispatched. The feeder
+	// always exits: workers keep taking jobs regardless of
+	// how long a Yield blocks.
+	go func() {
+		for i := range found {
+			jobs <- i
+		}
+		close(jobs)
+	}()
+	if len(found) == 0 {
+		opts.recogniseDone(0, 0)
 	}
-	close(jobs)
+	for n := 1; n <= len(found); n++ {
+		if <-done {
+			failed++
+		}
+		opts.recogniseDone(n, len(found))
+	}
 	wg.Wait()
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, no skew correction, tables/graphics not classified)",

@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.8.1-tight-lines"
+const Version = "0.9.0-progress"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -270,8 +270,32 @@ type Options struct {
 	// the image evidence, both only break near-ties. The
 	// baseline ignores both.
 	Lexicon []string
-	// Progress, if set, is called as stages complete, in order.
+	// Progress, if set, is called as stages complete, in
+	// order, on the goroutine calling Read. StagePreprocess
+	// and StageLayout report (1, 1) when done.
+	// StageRecognise reports per line segment as each one
+	// completes: (linesDone, linesTotal), linesDone strictly
+	// increasing to linesTotal (completion order under
+	// parallel recognition; the resulting text is in reading
+	// order regardless). A single-line read reports (1, 1);
+	// a page with no ink lines reports (0, 0); the profile
+	// and nonsense-baseline paths report one (1, 1) at the
+	// end. Blocking inside Progress is allowed — a browser
+	// caller may sleep there to let its UI breathe — but it
+	// must not call back into the same OCR (Read serialises
+	// on the reader's mutex) and must not panic.
 	Progress func(stage Stage, done, total int)
+	// Yield, if set, is called at the same points as
+	// Progress's StageRecognise reports: after each line
+	// segment completes, on the goroutine calling Read,
+	// immediately after the Progress call for that line. It
+	// exists so a caller on a single-threaded host (browser
+	// WASM) can hand time back between lines — blocking in
+	// Yield (sleeping) is the intended use and is safe: line
+	// workers never wait on it, and no goroutine leaks if it
+	// blocks. Nil means no yielding. Same rules as Progress:
+	// no re-entry into the same OCR, no panic.
+	Yield func()
 	// Variables are Tesseract configuration variables, passed
 	// through for tracing parity. Unknown keys are an error
 	// (ErrUnknownVariable); the baseline knows none.
@@ -382,6 +406,21 @@ func (opts *Options) progress(stage Stage) {
 	}
 }
 
+// recogniseDone reports one StageRecognise completion point:
+// Progress(done, total) then Yield, both nil-safe, both on
+// the caller's goroutine (see Options.Progress/Yield).
+func (opts *Options) recogniseDone(done, total int) {
+	if opts == nil {
+		return
+	}
+	if opts.Progress != nil {
+		opts.Progress(StageRecognise, done, total)
+	}
+	if opts.Yield != nil {
+		opts.Yield()
+	}
+}
+
 // Detection is what Detect learns about a page before reading it:
 // orientation, script and language, so a caller can choose a model
 // (via ModelCode) before committing to a read.
@@ -442,7 +481,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		if w := o.dictionaryWarning(opts); w != "" {
 			page.Warnings = append(page.Warnings, w)
 		}
-		opts.progress(StageRecognise)
+		opts.recogniseDone(1, 1)
 		return page, nil
 	}
 	// Sitelen routing with no profile supplied: tok-notLatn is
@@ -472,7 +511,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			if w := o.dictionaryWarning(opts); w != "" {
 				page.Warnings = append(page.Warnings, w)
 			}
-			opts.progress(StageRecognise)
+			opts.recogniseDone(1, 1)
 			return page, nil
 		}
 		// Latin tok: fall through, honestly unread by sitelen.
@@ -486,7 +525,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		if w := o.dictionaryWarning(opts); w != "" {
 			page.Warnings = append(page.Warnings, w)
 		}
-		opts.progress(StageRecognise)
+		opts.recogniseDone(1, 1)
 		return page, nil
 	}
 	// With a model: a line-shaped area (or an explicit
@@ -509,7 +548,8 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		return nil, err
 	}
 	if ok {
-		opts.progress(StageRecognise)
+		// StageRecognise already reported per line segment
+		// by the model path (model_read.go).
 		return page, nil
 	}
 	box, ink := inkBoxIn(img, area)
@@ -570,7 +610,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			}},
 		}},
 	}
-	opts.progress(StageRecognise)
+	opts.recogniseDone(1, 1)
 	return page, nil
 }
 
@@ -677,7 +717,17 @@ func (o *OCR) HOCR(ctx context.Context, img image.Image) (string, error) {
 // HOCRAt is HOCR of an image of dpi pixels per inch (0: not known).
 // It mirrors ocrwasm.OCR.HOCRAt exactly.
 func (o *OCR) HOCRAt(ctx context.Context, img image.Image, dpi float64) (string, error) {
-	page, err := o.Read(ctx, img, &Options{DPI: dpi})
+	return o.HOCRWithOptions(ctx, img, &Options{DPI: dpi})
+}
+
+// HOCRWithOptions is HOCR with per-read Options, for border
+// consumers that need more than dpi: Progress/Yield (per-line
+// completion, browser yielding), Languages, Region, decoding
+// hooks. It is Read + Page.HOCR, nothing else; opts may be
+// nil. Per-read options rather than fields on OCR, so one
+// reader carries no mutable per-call state.
+func (o *OCR) HOCRWithOptions(ctx context.Context, img image.Image, opts *Options) (string, error) {
+	page, err := o.Read(ctx, img, opts)
 	if err != nil {
 		return "", err
 	}
@@ -686,7 +736,13 @@ func (o *OCR) HOCRAt(ctx context.Context, img image.Image, dpi float64) (string,
 
 // Text is the image's text. It mirrors ocrwasm.OCR.Text exactly.
 func (o *OCR) Text(ctx context.Context, img image.Image) (string, error) {
-	page, err := o.Read(ctx, img, nil)
+	return o.TextWithOptions(ctx, img, nil)
+}
+
+// TextWithOptions is Text with per-read Options; see
+// HOCRWithOptions.
+func (o *OCR) TextWithOptions(ctx context.Context, img image.Image, opts *Options) (string, error) {
+	page, err := o.Read(ctx, img, opts)
 	if err != nil {
 		return "", err
 	}

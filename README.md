@@ -194,6 +194,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
 - `HOCR(ctx, img)`, `HOCRAt(ctx, img, dpi)`, `Text(ctx, img)`,
   `Close(ctx)` — same signatures as `ocrwasm.OCR`, satisfying
   InQuire pdfread's `OCR` and `ResolutionOCR` shapes.
+  `HOCRWithOptions(ctx, img, opts)` / `TextWithOptions` are the
+  same renderings with per-read `Options` (Progress/Yield,
+  Languages, Region, hooks) for border consumers.
 - `TrainingData` is parsed for real (container, charset, recoder,
   network spec; nil will mean a built-in English model later) and
   hashed into `Info`; with a runnable LSTM model, `Read` runs
@@ -233,7 +236,11 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   `Dictionary` (merged weighted word list, below; bonus at
   word completion, `BonusIn`/`WeightedBonus` by language) and
   `Lexicon` (document vocabulary layered over it) during beam
-  decoding, `Progress` (preprocess/layout/recognise),
+  decoding, `Progress` (preprocess/layout once; recognise per line
+  segment as each completes, `(linesDone, linesTotal)` on the
+  caller's goroutine), `Yield` (called at the same per-line
+  points; blocking/sleeping there is the intended browser
+  use),
   `Variables` (Tesseract passthrough for tracing parity; unknown
   keys error — the baseline knows none).
 - `ModelCode(tag)` — BCP 47 → traineddata code (`pt-BR`→`por`,
@@ -251,7 +258,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   serialises), `Close` idempotent, read-after-close reopens —
   ocrwasm's contract. Inside one page read, line segments
   recognise in parallel (deterministic, by index) unless a
-  `Bias` func is supplied.
+  `Bias` func is supplied; Progress/Yield callbacks fire on
+  the caller's goroutine as segments complete and never stall
+  the workers.
 - Sentinel errors: `ErrNoImage`, `ErrInvalidOptions`,
   `ErrUnknownVariable`.
 
