@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.10.0-autodict"
+const Version = "0.11.0-deskew"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -101,6 +101,11 @@ type OCR struct {
 	// dictionary decoding for that read entirely.
 	// Options.NoAutoDictionary opts out per read.
 	NoAutoDictionary bool
+	// NoDeskew opts this reader out of skew correction.
+	// Skew is still measured and reported (Page.Skew,
+	// Line.Skew, Warnings); the image is simply read as-is.
+	// Options.NoDeskew opts out per read.
+	NoDeskew bool
 
 	mu sync.Mutex
 
@@ -302,6 +307,9 @@ type Options struct {
 	// Lexicon still layers over whatever is in effect (with
 	// no base dictionary, the lexicon alone is the word list).
 	NoAutoDictionary bool
+	// NoDeskew opts this read out of skew correction (see
+	// OCR.NoDeskew). Skew is still measured and reported.
+	NoDeskew bool
 	// Lexicon is the document's known vocabulary — names, terms,
 	// glossary — biasing decoding towards these words. It is
 	// sugar over Dictionary: lexicon words layer over the
@@ -691,8 +699,10 @@ func (o *OCR) sitelenPackFor(opts *Options) (LanguagePack, bool, bool) {
 // (layout.go): side-by-side columns come back as separate
 // segments in reading order, bands top to bottom, segments
 // left to right. The ink threshold adapts to the page
-// (faint print and grey paper read); no skew correction. A
-// blank page gives no lines.
+// (faint print and grey paper read); skew is measured and
+// corrected before line finding (deskew.go, NoDeskew opts
+// out), boxes mapped back to original coordinates, and each
+// line carries its local Skew. A blank page gives no lines.
 func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Line, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -710,14 +720,24 @@ func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Lin
 	if opts != nil && !opts.Region.Empty() {
 		area = opts.Region
 	}
-	found := findLines(img, area)
+	deskew := planDeskew(img, area, o.noDeskew(opts))
+	workImg, workArea := img, area
+	if deskew.applied {
+		workImg, workArea = deskew.shear(img)
+	}
+	found := findLines(workImg, workArea)
 	opts.progress(StageLayout)
 	if len(found) == 0 {
 		return nil, nil
 	}
 	lines := make([]Line, len(found))
 	for i, fl := range found {
-		lines[i] = Line{Box: fl.Box, Direction: DirectionLTR}
+		box := deskew.mapBox(fl.Box)
+		lines[i] = Line{Box: box, Direction: DirectionLTR}
+		if deskew.known {
+			cy := float64(box.Min.Y+box.Max.Y) / 2
+			lines[i].Skew, lines[i].SkewKnown = deskew.degAt(cy), true
+		}
 	}
 	return lines, nil
 }

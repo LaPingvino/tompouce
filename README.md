@@ -59,10 +59,14 @@ No model still gets the
 deliberately nonsensical baseline: ink bounding box, one word
 `tompouce`, confidence 0, and a warning saying so. Nothing is
 faked in either path. Layout limits, stated in `Warnings` on
-every page read: the ink threshold adapts to the page (faint
-print, grey paper, blur, scanner specks read — measured
-below), but there is no skew correction, tables and graphics
-are not classified, and general multi-column order is
+every page read: the ink threshold adapts locally (faint
+print, grey paper, blur, scanner specks, mixed-contrast
+regions read — measured below), skew is measured and
+corrected (global shear, local strip warp when the page
+disagrees with itself; `Page.Skew`/`Line.Skew` report what
+was adjusted, boxes stay in original coordinates,
+`NoDeskew` opts out), tables and graphics are not
+classified, and general multi-column order is
 bands-top-to-bottom/segments-left-to-right (dual dialogue as
 line pairs, matching the oracle). Give a tight crop a couple
 of pixels of paper margin: glyphs flush to the border cost a
@@ -105,13 +109,17 @@ differ is dirty paper: below.
 
 Degraded pages (2026-12-29): the fixture page with variants
 generated in code (`degraded_test.go`, fixed seeds, no binary
-fixtures), layout + eng + greedy against the same oracle
-transcript. The layout ink threshold is adaptive — paper is
-the median luminance, ink core the 0.1th percentile,
-threshold their midpoint (capped at mid-grey when the core
-is truly dark, so clean pages classify as before), contrast
-under 40 levels declared blank, isolated single ink pixels
-dropped as scanner dust:
+fixtures) against the same oracle transcript. The layout ink
+threshold adapts locally: per-cell Otsu where a cell's
+histogram is genuinely bimodal and its paper differs from
+the page paper (mixed-contrast regions threshold by their
+own paper), global median-paper/core midpoint elsewhere
+(capped at mid-grey when the core is truly dark, so clean
+pages classify as before), isolated single ink pixels
+dropped as scanner dust, solid full-width bands dropped as
+rules. Skew is estimated by projection-profile variance
+and corrected by shear, locally by strip warp when strip
+angles disagree with the global angle:
 
 | variant | before | after (F1 / CER) |
 |---|---|---|
@@ -122,15 +130,28 @@ dropped as scanner dust:
 | grey paper, ink 0 on 140 | 0.914 | 0.971 / 0.023 |
 | blur, 3x3 box twice | 0.200 | 0.854 / 0.050 |
 | Gaussian noise sigma 15 / 30 | — | 0.981 / 0.942 |
-| skew 1° / 2° (limit, uncorrected) | — | 0.925 / 0.451 |
+| skew 1° / 2° (deskewed) | 0.820 / 0.375 greedy uncorrected | 0.952 / 0.933 |
+| mixed contrast (faint top, dark paper below) | 0.000 global threshold | 0.971 / 0.023 |
+| gradient paper 140→255 | — | 0.971 / 0.023 |
 | tight crop, glyphs at border / +2px | — | 0.952 / 0.971 |
 
-After values are the auto-dictionary default read (greedy
-measured a little lower on spots/noise/skew: 0.879, 0.971/
-0.933, 0.820/0.375 — the dictionary rescues words the layout
-still mangles). `TestDegradedPages` pins floors under the
-after values; skew is the standing limit — 1° already merges
-line bands, 2° reads under half the words. Deskew is next.
+After values are the auto-dictionary default read with
+deskew (greedy uncorrected measured lower on spots/noise/
+skew: 0.879, 0.971/0.933, 0.820/0.375). Deskew synthetic:
+1° F1 0.952, 2° 0.933, 3° 0.933, −2° 0.933, estimator within
+0.03°; curved page (angle varying −2.5°..+2.5° down the
+height) local strip warp F1 0.971 against 0.895 uncorrected,
+line skew evidence varying down the page. Real-scan
+benchmark (private 18-page spread, 200dpi, proxy metrics):
+deskew + local threshold took words 2538→2764, dictionary
+hit rate 0.937→0.947, mean confidence 0.925→0.958,
+low-confidence words 145→48; several pages measured
+0.5–0.9° skew and recovered whole line blocks. Boundaries:
+angles beyond ±6° are orientation, not skew; curvature
+across x within a line is approximated by the strip warp;
+the template-matcher paths do not deskew.
+`TestDegradedPages`/`TestDeskew*` pin floors under the
+after values.
 
 Beam measured on rendered lines (2026-12-29, eng model,
 DejaVu/Liberation/Lato, degraded size/contrast/noise/blur):
@@ -642,8 +663,12 @@ ratchet floor in the same change:
    numbers the oracle dropped. Adaptive ink threshold
    (2026-12-29): faint print, grey paper, blur and scanner
    specks read at the degraded floors measured above; clean
-   page unchanged. Limits: no skew correction (1° F1 0.820,
-   2° 0.375), tight crops want a few pixels of paper margin,
+   page unchanged. Deskew + local threshold (2026-12-29):
+   projection-variance global shear, strip-warp local
+   correction with outlier rejection, per-cell Otsu where
+   paper differs; skew 2° F1 0.375→0.933, mixed-contrast
+   0.000→0.971, real-scan low-confidence words 145→48.
+   Limits: tight crops want a few pixels of paper margin,
    tables/graphics unclassified, general multi-column
    reading order beyond the band rule later.
 5. **Beam decoding** — done. CTC prefix beam search

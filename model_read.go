@@ -435,15 +435,33 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	}
 	lang := o.modelLang(opts, m)
 	plan := o.decodePlan(opts, m, lang)
-	words, err := recognizeWords(m, img, area, area, plan)
+	deskew := planDeskew(img, area, o.noDeskew(opts))
+	workImg, workArea := img, area
+	if deskew.applied {
+		workImg, workArea = deskew.shear(img)
+	}
+	words, err := recognizeWords(m, workImg, workArea, workArea, plan)
 	if err != nil {
 		return nil, false, err
 	}
+	deskew.mapWords(words)
 	opts.recogniseDone(1, 1)
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + ", single line",
 	}
-	return &Page{
+	if w := deskew.warning(); w != "" {
+		warnings = append(warnings, w)
+	}
+	line := Line{
+		Box:       area,
+		Direction: modelDirection(m),
+		Lang:      lang,
+		Words:     words,
+	}
+	if deskew.known {
+		line.Skew, line.SkewKnown = deskew.degAt(float64(area.Min.Y+area.Max.Y)/2), true
+	}
+	page = &Page{
 		Bounds:   img.Bounds(),
 		DPI:      opts.dpi(),
 		Language: lang,
@@ -452,14 +470,13 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 			Kind:  RegionText,
 			Box:   area,
 			Order: 0,
-			Lines: []Line{{
-				Box:       area,
-				Direction: modelDirection(m),
-				Lang:      lang,
-				Words:     words,
-			}},
+			Lines: []Line{line},
 		}},
-	}, true, nil
+	}
+	if deskew.known {
+		page.Skew, page.SkewKnown = deskew.deg, true
+	}
+	return page, true, nil
 }
 
 // readModelPage is the full-page path: layout finds line
@@ -479,7 +496,12 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	}
 	lang := o.modelLang(opts, m)
 	plan := o.decodePlan(opts, m, lang)
-	found := findLines(img, area)
+	deskew := planDeskew(img, area, o.noDeskew(opts))
+	workImg, workArea := img, area
+	if deskew.applied {
+		workImg, workArea = deskew.shear(img)
+	}
+	found := findLines(workImg, workArea)
 	lines := make([]Line, len(found))
 	failed := 0
 	// Line segments are independent and the model is read-only
@@ -516,8 +538,8 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 				h := fl.Band.Dy()
 				padX, padY := max(2, h/3), max(4, 4*h/7)
 				crop := image.Rect(fl.Box.Min.X-padX, fl.Box.Min.Y-padY,
-					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(area)
-				words, err := recognizeWords(m, img, crop, fl.Box, plan)
+					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(workArea)
+				words, err := recognizeWords(m, workImg, crop, fl.Box, plan)
 				if err != nil {
 					words = nil
 				}
@@ -552,6 +574,18 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		opts.recogniseDone(n, len(found))
 	}
 	wg.Wait()
+	// Map evidence back to original page coordinates and
+	// stamp per-line local skew.
+	for i := range lines {
+		deskew.mapWords(lines[i].Words)
+		lines[i].Box = deskew.mapBox(lines[i].Box)
+		found[i].Box = deskew.mapBox(found[i].Box)
+		found[i].Band = deskew.mapBox(found[i].Band)
+		if deskew.known {
+			cy := float64(lines[i].Box.Min.Y+lines[i].Box.Max.Y) / 2
+			lines[i].Skew, lines[i].SkewKnown = deskew.degAt(cy), true
+		}
+	}
 	// Junk-line suppression: dirt segments that survived
 	// layout recognise as a punctuation fragment or two at
 	// low confidence. A line with at most two letters and
@@ -583,7 +617,10 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		found, lines = kf, kl
 	}
 	warnings := []string{
-		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, no skew correction, tables/graphics not classified)",
+		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, projection-variance deskew, tables/graphics not classified)",
+	}
+	if w := deskew.warning(); w != "" {
+		warnings = append(warnings, w)
 	}
 	if len(found) == 0 {
 		warnings = append(warnings, "no ink lines found in the read area: blank page, or ink too faint for the layout threshold")
@@ -594,11 +631,21 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	if failed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d line segment(s) could not be recognised and carry no words", failed))
 	}
-	return &Page{
+	page = &Page{
 		Bounds:   img.Bounds(),
 		DPI:      opts.dpi(),
 		Language: lang,
 		Warnings: warnings,
 		Regions:  groupRegions(found, lines, lang),
-	}, true, nil
+	}
+	if deskew.known {
+		page.Skew, page.SkewKnown = deskew.deg, true
+	}
+	return page, true, nil
+}
+
+// noDeskew is the effective deskew opt-out: reader or
+// per-read, either opts out.
+func (o *OCR) noDeskew(opts *Options) bool {
+	return o.NoDeskew || (opts != nil && opts.NoDeskew)
 }

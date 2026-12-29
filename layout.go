@@ -1,15 +1,17 @@
 package tompouce
 
 // Page layout, make-it-work slice: find text lines by ink
-// projection over an adaptive ink threshold (inkMap: faint
-// print, grey paper, blur and scanner specks read; see
-// degraded_test.go for the measured floors), split
-// side-by-side columns apart, group lines into regions. No
-// skew correction, no table or
-// graphics classification yet — a ruled table or a photograph
-// will come out as line-shaped ink and say so only by reading
-// badly; Warnings name the heuristic so nobody mistakes this
-// for traced Tesseract layout.
+// projection over a locally adaptive ink threshold (inkMap:
+// faint print, grey paper, blur, scanner specks and
+// mixed-contrast regions read; see degraded_test.go for the
+// measured floors), after projection-variance deskew with
+// local strip warp where the page disagrees with itself
+// (deskew.go), split side-by-side columns apart, group lines
+// into regions. No table or graphics classification yet — a
+// ruled table or a photograph will come out as line-shaped
+// ink and say so only by reading badly (solid full-width
+// bands are dropped as rules); Warnings name the heuristic
+// so nobody mistakes this for traced Tesseract layout.
 //
 // Method:
 //   - Row projection: maximal bands of rows containing ink,
@@ -39,6 +41,7 @@ package tompouce
 
 import (
 	"image"
+	"math"
 	"sort"
 )
 
@@ -212,6 +215,15 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 				return
 			}
 			box := segmentBox(ink, w, bd.top, bd.bottom, segStart, lastInk+1)
+			// Solid band: a segment that is nearly all ink
+			// across most of the width is a rule, a photo
+			// edge, or a paper-boundary strip from local
+			// thresholding — not a text line. Text lines
+			// are mostly paper inside their box.
+			if box.Dx() > w/2 && inkDensity(ink, w, box) > 0.85 {
+				segStart = -1
+				return
+			}
 			// Spot segment: far shorter than a text line and
 			// narrow — margin dirt or a spot inside the band,
 			// split off by the column gap. A punctuation-only
@@ -247,6 +259,23 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		return lines[i].Box.Min.X < lines[j].Box.Min.X
 	})
 	return lines
+}
+
+// inkDensity is the ink fraction inside box (box in
+// ink-map coordinates, origin at the area's top-left).
+func inkDensity(ink []bool, w int, box image.Rectangle) float64 {
+	n := 0
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			if ink[y*w+x] {
+				n++
+			}
+		}
+	}
+	if box.Dx()*box.Dy() == 0 {
+		return 0
+	}
+	return float64(n) / float64(box.Dx()*box.Dy())
 }
 
 // segmentBox is the tight ink box within columns [x0,x1) of a band.
@@ -289,16 +318,36 @@ func groupRegions(found []layoutLine, lines []Line, lang string) []Region {
 	return regions
 }
 
-// inkMap thresholds area into ink/paper adaptively: paper is
-// the median luminance, ink core the 0.1th percentile, the
-// threshold their midpoint. A clean black-on-white page gets
-// the old mid-grey threshold (255+0)/2, capped at 128 when
-// the core is truly dark so anti-aliased edges keep their
-// old classification; faint print (ink 175 on 255) thresholds
-// at 215 instead of finding no ink at all, and blurred
-// strokes (core ~121) at 188, reconnecting what mid-grey
-// fragmented. Contrast under 40 levels is declared blank
-// rather than thresholding noise. Isolated single ink pixels
+// inkMap thresholds area into ink/paper adaptively, locally:
+// the area is divided into a grid of cells (about 128px,
+// scaled with the area), each cell gets an Otsu threshold
+// when its histogram is genuinely bimodal (ink cluster and
+// paper cluster; between-class variance at least 60% of
+// total, class means at least 40 levels apart) and its paper
+// differs from the page paper by at least 25 levels — where
+// paper matches the page, the global threshold is the
+// measured one. Nearest-cell, not interpolated: interpolation
+// across a real paper boundary inks the dark paper along
+// the seam.
+// A unimodal cell — blank paper, noise, a photograph's
+// texture — has no local evidence and inherits the global
+// threshold (median paper, 0.1th-percentile core, midpoint).
+// Percentile cores per cell were tried and rejected: in a
+// paper-only noisy cell the 1st percentile is noise tail,
+// and thresholding there inks the noise (noise30 page read
+// nothing). A clean black-on-white page gets the old mid-grey
+// threshold (255+0)/2 everywhere, capped at 128 when the
+// core is truly dark so anti-aliased edges keep their old
+// classification; faint print (ink 175 on 255) thresholds at
+// 215 instead of finding no ink at all, blurred strokes
+// (core ~121) at 188, reconnecting what mid-grey fragmented,
+// and a page that is faint in one region and dark in another
+// (bound-book shading, mixed sources) thresholds each region
+// by its own paper — globally, the dark region's core capped
+// the threshold at 128 and the faint text vanished entirely
+// (measured 2026-12-29: mixed-contrast page F1 0.000 global).
+// Global contrast under 40 levels is declared blank rather
+// than thresholding noise. Isolated single ink pixels
 // (scanner dust) are removed: real glyph parts, punctuation
 // dots included, touch a neighbour.
 func inkMap(img image.Image, b image.Rectangle) []bool {
@@ -325,15 +374,96 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 	}
 	paper, core := pct(0.5), pct(0.001)
 	ink := make([]bool, w*h)
-	if paper-core < 40 {
-		return ink
+	// No global blank return: a page faint in one region and
+	// dark-papered in another has global paper/core from
+	// different regions and contrast under 40, while its
+	// cells are each clearly bimodal. Blank is decided per
+	// cell below (unimodal cells fall back under their own
+	// paper, so a truly blank page still inks nothing).
+	globalThr := (paper + core) / 2
+	if core < 100 && globalThr > 128 {
+		globalThr = 128
 	}
-	thr := (paper + core) / 2
-	if core < 100 && thr > 128 {
-		thr = 128
+	// Local threshold grid. Cell size tracks area size so a
+	// cell holds a few text lines at any scan resolution.
+	cell := max(64, min(w, h)/6)
+	if cell > 256 {
+		cell = 256
 	}
-	for i, v := range lum {
-		ink[i] = int(v) < thr
+	cols := (w + cell - 1) / cell
+	rows := (h + cell - 1) / cell
+	cellThr := make([]float64, cols*rows)
+	for cy := 0; cy < rows; cy++ {
+		for cx := 0; cx < cols; cx++ {
+			x0, x1 := cx*cell, min(w, (cx+1)*cell)
+			y0, y1 := cy*cell, min(h, (cy+1)*cell)
+			var chist [256]int
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					chist[lum[y*w+x]]++
+				}
+			}
+			// Unimodal fallback: global threshold, but never
+			// above this cell's own paper minus the contrast
+			// floor — a dark-papered blank region must not
+			// ink itself under a threshold set by a brighter
+			// region.
+			cpaper := 255
+			{
+				n := (x1 - x0) * (y1 - y0)
+				cum := 0
+				for v, c := range chist {
+					cum += c
+					if cum > n/2 {
+						cpaper = v
+						break
+					}
+				}
+			}
+			thr := math.Min(float64(globalThr), float64(cpaper-40))
+			// Local threshold only where the cell's paper
+			// actually differs from the page's: where paper
+			// matches, the global threshold is the measured
+			// one and a cell Otsu only adds variance (blur
+			// page: F1 0.854 global, 0.827 local-everywhere).
+			paperDiff := cpaper - paper
+			if paperDiff < 0 {
+				paperDiff = -paperDiff
+			}
+			if otsu, eta, sep, ok := otsuThreshold(chist); ok && eta >= 0.6 && sep >= 40 && paperDiff >= 25 {
+				thr = otsu
+				if thr > 128 && core < 100 {
+					// Dark-core page: cap like the global
+					// rule, so anti-aliased edges keep
+					// their classification — unless the
+					// cell's own ink cluster is faint,
+					// which sep/eta already proved and
+					// the Otsu midpoint reflects. The cap
+					// therefore applies only when the
+					// cell ink mean is itself dark.
+					if inkMean := otsu - sep/2; inkMean < 100 {
+						thr = 128
+					}
+				}
+			}
+			cellThr[cy*cols+cx] = thr
+		}
+	}
+	// Nearest-cell threshold: bilinear interpolation across
+	// a real paper boundary (faint region over dark-papered
+	// region) passes through values that ink the dark paper
+	// itself, drawing a false line along the seam. Adjacent
+	// cells in one region agree closely, so the step at a
+	// cell border inside a region is small. A cell straddling
+	// the boundary still inks a solid strip of the dark
+	// paper; layout drops solid full-width bands as rules,
+	// not text (findLines).
+	for y := 0; y < h; y++ {
+		cy := min(y/cell, rows-1)
+		for x := 0; x < w; x++ {
+			cx := min(x/cell, cols-1)
+			ink[y*w+x] = float64(lum[y*w+x]) < cellThr[cy*cols+cx]
+		}
 	}
 	removeSpots(ink, w, h)
 	// Drop isolated specks.
@@ -361,6 +491,56 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 		}
 	}
 	return ink
+}
+
+// otsuThreshold is the Otsu split of a luminance histogram:
+// the threshold (midpoint of the two class means at the best
+// split), eta (between-class variance over total variance,
+// 0..1 — how bimodal the histogram is), and sep (class-mean
+// separation in levels). ok=false for an empty or single-
+// value histogram.
+func otsuThreshold(hist [256]int) (thr, eta, sep float64, ok bool) {
+	total, sum := 0, 0.0
+	for v, c := range hist {
+		total += c
+		sum += float64(v) * float64(c)
+	}
+	if total == 0 {
+		return 0, 0, 0, false
+	}
+	mean := sum / float64(total)
+	totalVar := 0.0
+	for v, c := range hist {
+		d := float64(v) - mean
+		totalVar += d * d * float64(c)
+	}
+	if totalVar == 0 {
+		return 0, 0, 0, false
+	}
+	bestBetween := -1.0
+	w0, sum0 := 0, 0.0
+	for v := 0; v < 255; v++ {
+		w0 += hist[v]
+		sum0 += float64(v) * float64(hist[v])
+		w1 := total - w0
+		if w0 == 0 || w1 == 0 {
+			continue
+		}
+		m0 := sum0 / float64(w0)
+		m1 := (sum - sum0) / float64(w1)
+		between := float64(w0) * float64(w1) / float64(total) * (m0 - m1) * (m0 - m1)
+		if between > bestBetween {
+			bestBetween = between
+			thr = (m0 + m1) / 2
+			sep = m1 - m0
+		}
+	}
+	if bestBetween < 0 {
+		return 0, 0, 0, false
+	}
+	// between here is total * between-class variance.
+	eta = bestBetween / totalVar
+	return thr, eta, sep, true
 }
 
 // lumAt is the un-premultiplied 8-bit luminance of a pixel,

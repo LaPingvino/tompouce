@@ -63,9 +63,13 @@ type Page struct {
 	// not read. Uncertainty is always text, never colour-only,
 	// never silent.
 	Warnings []string
-	// Skew is the page's skew in degrees, clockwise positive.
-	// Meaningful only when SkewKnown; the baseline does not measure
-	// it, so a level page and an unmeasured page stay distinct.
+	// Skew is the page's measured global skew in degrees,
+	// clockwise positive, meaningful only when SkewKnown.
+	// The model engine measures it by projection variance
+	// and corrects it (locally when strips disagree; see
+	// Warnings and Line.Skew) unless NoDeskew; the baseline
+	// does not measure it, so a level page and an unmeasured
+	// page stay distinct.
 	Skew      float64
 	SkewKnown bool
 	// Quality is scan-quality evidence; zero fields are unmeasured.
@@ -225,8 +229,11 @@ type Line struct {
 	// Size is the line's font size in pixels (Tesseract's x_size),
 	// 0 if unknown. Points: Page.Points(Size).
 	Size float64
-	// Skew is the line's skew in degrees, clockwise positive,
-	// meaningful only when SkewKnown.
+	// Skew is the line's local skew in degrees, clockwise
+	// positive, meaningful only when SkewKnown: the strip
+	// angle at this line under local deskew, else the page
+	// angle. It is the skew that was corrected, reported as
+	// evidence; boxes are in original page coordinates.
 	Skew      float64
 	SkewKnown bool
 	// Lang is the line's BCP 47 language tag, "" for the region's

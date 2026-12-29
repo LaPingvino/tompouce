@@ -32,6 +32,9 @@ import (
 // 0.981, noise30 0.942, skew1 0.925, skew2 0.451, blur 0.854,
 // rest unchanged — the dictionary rescues words the layout
 // still mangles. Floors raised to sit under those values.
+// Deskew (same day, projection-variance shear): skew1
+// 0.952, skew2 0.933, rest unchanged. Skew floors raised
+// again; it is no longer the standing limit.
 func TestDegradedPages(t *testing.T) {
 	eng, err := os.ReadFile("testdata/eng.traineddata")
 	if err != nil {
@@ -56,8 +59,10 @@ func TestDegradedPages(t *testing.T) {
 		{"blur3x3x2", blur(src), 0.80, 0.10},
 		{"noise15", noise(src, 15), 0.94, 0.06},
 		{"noise30", noise(src, 30), 0.90, 0.08},
-		{"skew1deg-limit", skew(src, 1), 0.88, 0.20},
-		{"skew2deg-limit", skew(src, 2), 0.42, 0.65},
+		{"skew1deg", skew(src, 1), 0.93, 0.20},
+		{"skew2deg", skew(src, 2), 0.90, 0.65},
+		{"mixedcontrast", mixedContrast(src), 0.94, 0.06},
+		{"gradientpaper", gradientPaper(src), 0.94, 0.06},
 		{"tightcrop-limit", tightCrop(src, 0), 0.90, 0.08},
 		{"tightcrop2px-limit", tightCrop(src, 2), 0.94, 0.06},
 	}
@@ -242,6 +247,43 @@ func skew(src *image.Gray, deg float64) *image.Gray {
 					float64(src.GrayAt(x0+1, y0+1).Y)*fx*fy
 			}
 			out.SetGray(x, y, color.Gray{uint8(math.Round(v))})
+		}
+	}
+	return out
+}
+
+// mixedContrast: top half faint ink 175 on 255, bottom half
+// dark paper 140. Global thresholding read nothing (the dark
+// region caps the threshold under the faint ink); local
+// per-cell thresholding reads it whole (F1 0.971).
+func mixedContrast(src *image.Gray) *image.Gray {
+	b := src.Bounds()
+	out := image.NewGray(b)
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			v := float64(src.GrayAt(x, y).Y) / 255
+			var nv float64
+			if y < b.Dy()/2 {
+				nv = 175 + v*(255-175)
+			} else {
+				nv = v * 140
+			}
+			out.Pix[y*out.Stride+x] = uint8(nv)
+		}
+	}
+	return out
+}
+
+// gradientPaper: paper shading 140 at the left to 255 at
+// the right (bound-book gutter shading), ink 0.
+func gradientPaper(src *image.Gray) *image.Gray {
+	b := src.Bounds()
+	out := image.NewGray(b)
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			v := float64(src.GrayAt(x, y).Y) / 255
+			paper := 140 + 115*float64(x)/float64(b.Dx())
+			out.Pix[y*out.Stride+x] = uint8(v * paper)
 		}
 	}
 	return out
