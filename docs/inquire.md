@@ -57,11 +57,35 @@ hOCR remains the compatibility rendering for existing consumers.
   in image coordinates and words in reading order; mirroring for
   display stays InQuire's business, as with text-layer RTL.
 
+## Structure first
+
+`Structure(ctx, img, opts)` is the structure stage usable
+independently, before (or without) an OCR pass: blocks with
+roles (body/heading/dialogue/header/footer/caption/table/
+figure/music), columns with column-major suggested order,
+line roles, table cells, staff/figure graphics, and
+spot-vs-text classification of every ink component — each
+with confidence and evidence as text, no text claimed, no
+model needed, at layout cost. That is the triage and
+guessing input InQuire needs for scans: decide page kind,
+choose per-region model/charset, feed Block guessing with
+measured grouping instead of gutter heuristics alone.
+`Read` runs the same analysis first, attaches it as
+`Page.Structure`, recognises in context (figure-ink
+segments skipped by default, counted), and accepts
+`Options.RegionHints` per block (charset/lexicon/bias/
+dictionary/skip — heading caps, dialogue measure, table
+cells, header/footer junk as caller policy). Read's text
+order stays found-order for stability; Structure's block
+`Order` is the column-major suggestion to regroup by.
+Formula regions are not detected and say so in Warnings.
+
 ## Field mapping
 
 | tompouce evidence | pdfread / model use |
 |---|---|
-| `Page.Regions` (kind, box, `Order`) | reading order without gutter heuristics (`columns.go`); `RegionHeader/Footer` feed `furniture.go` running-head detection; `RegionCaption` pairs with `Graphic` picture boxes; `RegionTable` + `Region.Cells` (row/column, lines) feed Table blocks |
+| `Page.Regions` (kind, role, box, `Order`, confidence, evidence) | reading order without gutter heuristics (`columns.go`); `RegionHeader/Footer` feed `furniture.go` running-head detection; `RegionCaption` pairs with `Graphic` picture boxes; `RegionTable` + `Region.Cells` (row/column, lines) feed Table blocks; heading/dialogue roles feed Block guessing |
+| `Page.Structure` / `Structure()` (blocks, columns, line roles, spot/text ink) | layout-only triage before OCR; column-major regrouping; spot ink is garbage-vs-character evidence for trust decisions; per-block `RegionHints` on re-read |
 | `Page.Graphics` (picture/rule/table-grid boxes) | picture cropping and placement; rules as structure separators |
 | `Page.Skew/SkewKnown`, `Line.Skew/SkewKnown` | deskew decisions; slanted-line handling |
 | `Page.Quality` (contrast, sharpness) | trust / re-read decisions, like `TextQuality` for poor text layers |

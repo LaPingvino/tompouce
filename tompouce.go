@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.12.0-diagnostics"
+const Version = "0.13.0-structure"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -382,6 +382,20 @@ type Options struct {
 	// render. OutputTranscription (default) and OutputBoth
 	// render transcription; OutputScript renders script text.
 	OutputForm OutputForm
+	// RegionHints tunes decoding per structure block: Read
+	// runs structure analysis first, then calls RegionHints
+	// once per block (original page coordinates) before
+	// recognising its lines. Return nil for page defaults.
+	// This is OCR in context: heading blocks get caps
+	// charset/lexicon handling, dialogue blocks their
+	// measure's lexicon, table cells a numeric charset,
+	// header/footer blocks Skip. Nil RegionHints (the
+	// default) recognises exactly as before, with roles
+	// and Page.Structure as added evidence. Called on the
+	// goroutine calling Read; same rules as Progress (no
+	// re-entry, no panic). A supplied Bias in any block
+	// makes recognition serial, like a page Bias.
+	RegionHints func(block StructureBlock) *RegionOptions
 }
 
 // OutputForm is the primary text rendering for scripts with
@@ -668,6 +682,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			Box:   box,
 			Order: 0,
 			Lines: []Line{{
+				Block: -1, Column: -1,
 				Box:  box,
 				Size: float64(box.Dy()),
 				Words: []Word{{
@@ -762,7 +777,10 @@ func (o *OCR) sitelenPackFor(opts *Options) (LanguagePack, bool, bool) {
 // (faint print and grey paper read); skew is measured and
 // corrected before line finding (deskew.go, NoDeskew opts
 // out), boxes mapped back to original coordinates, and each
-// line carries its local Skew. A blank page gives no lines.
+// line carries its local Skew, Role, Block and Column from
+// structure analysis. A blank page gives no lines.
+// Structure() is the full structure stage (blocks, columns,
+// spot/text ink) this is a flattening of.
 func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Line, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -785,18 +803,19 @@ func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Lin
 	if deskew.applied {
 		workImg, workArea = deskew.shear(img)
 	}
-	found := findLines(workImg, workArea)
+	found, layoutDiag, inkDiag, ink := findLinesFull(workImg, workArea)
 	opts.progress(StageLayout)
 	if len(found) == 0 {
 		return nil, nil
 	}
-	lines := make([]Line, len(found))
-	for i, fl := range found {
-		box := deskew.mapBox(fl.Box)
-		lines[i] = Line{Box: box, Direction: DirectionLTR}
-		if deskew.known {
-			cy := float64(box.Min.Y+box.Max.Y) / 2
-			lines[i].Skew, lines[i].SkewKnown = deskew.degAt(cy), true
+	st := analyzeStructure(workArea, found, layoutDiag, inkDiag, ink)
+	mapStructure(st, deskew)
+	lines := make([]Line, len(st.Lines))
+	for i, sl := range st.Lines {
+		lines[i] = Line{
+			Box: sl.Box, Direction: DirectionLTR, Size: sl.Size,
+			Role: sl.Role, Block: sl.Block, Column: sl.Column,
+			Skew: sl.Skew, SkewKnown: sl.SkewKnown,
 		}
 	}
 	return lines, nil

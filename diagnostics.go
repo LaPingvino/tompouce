@@ -109,6 +109,12 @@ type InkDiagnostics struct {
 	SpecksRemoved  int
 	SpotComponents int
 	SpotPixels     int
+	// Spots are the dropped spot components' boxes with
+	// reason "spot-component": spot prediction evidence
+	// for structure analysis. Boxes are in the ink map's
+	// image coordinates (work image under deskew; Read
+	// maps diagnostics boxes back).
+	Spots []RejectedInk
 	// Local threshold grid: CellSize px cells, Cells total,
 	// LocalCells of them thresholded by their own Otsu
 	// (paper differing from the page paper), the rest by
@@ -234,6 +240,7 @@ type Timings struct {
 // Options.Trace as it happens. Kind is a stable string:
 // "read-start", "deskew", "layout", "band-rejected",
 // "line-recognised", "line-failed", "junk-suppressed",
+// "region-skipped",
 // "read-done". Stage is the Progress stage it belongs to.
 // Box is set for line/band events (original coordinates
 // where the read has them; layout events during a deskewed

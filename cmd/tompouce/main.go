@@ -9,6 +9,7 @@
 //	tompouce -debug DIR [-model eng.traineddata] page.png
 //	tompouce -score expected.txt result.hocr
 //	tompouce -inspect eng.traineddata
+//	tompouce -structure page.png
 //
 // -debug writes the read's instrumentation into DIR:
 // diagnostics.txt (decoder/model/ink/layout/per-line/
@@ -45,14 +46,15 @@ func main() {
 	scoreFile := flag.String("score", "", "score the hOCR file argument against this expected-text file")
 	inspect := flag.Bool("inspect", false, "inspect a .traineddata model file and print its summary")
 	debugDir := flag.String("debug", "", "write diagnostics/trace/overlay into this directory")
+	structure := flag.Bool("structure", false, "print structure analysis only (blocks/columns/roles/spot ink, no OCR)")
 	flag.Parse()
-	if err := run(*text, *dpi, *lang, *modelFile, *scoreFile, *inspect, *debugDir, flag.Args()); err != nil {
+	if err := run(*text, *dpi, *lang, *modelFile, *scoreFile, *inspect, *debugDir, *structure, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "tompouce:", err)
 		os.Exit(1)
 	}
 }
 
-func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool, debugDir string, args []string) error {
+func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool, debugDir string, structure bool, args []string) error {
 	if inspect {
 		if len(args) != 1 {
 			return fmt.Errorf("-inspect wants one .traineddata file argument")
@@ -132,6 +134,31 @@ func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool
 	}
 	defer ocr.Close(context.Background())
 	opts := &tompouce.Options{DPI: dpi}
+	if structure {
+		st, err := ocr.Structure(context.Background(), img, opts)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("typical line height %.0f, text box %v, %d column(s), %d block(s), %d line(s)\n",
+			st.TypicalLineHeight, st.TextBox, len(st.Columns), len(st.Blocks), len(st.Lines))
+		for _, c := range st.Columns {
+			fmt.Printf("column %d %v lines %v\n", c.Index, c.Box, c.LineIndexes)
+		}
+		for _, b := range st.Blocks {
+			fmt.Printf("block %d %s/%s %v col %d lines %v conf %.2f %s\n",
+				b.Order, b.Role, b.Kind, b.Box, b.Column, b.LineIndexes, b.Confidence,
+				strings.Join(b.Evidence, "; "))
+		}
+		counts := map[string]int{}
+		for _, ci := range st.Ink {
+			counts[ci.Class.String()]++
+		}
+		fmt.Printf("ink classes %v, graphics %v\n", counts, st.Graphics)
+		for _, w := range st.Warnings {
+			fmt.Println("warning:", w)
+		}
+		return nil
+	}
 	var trace []tompouce.TraceEvent
 	if debugDir != "" {
 		opts.Diagnostics = true

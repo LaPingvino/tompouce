@@ -795,7 +795,7 @@ func (o *OCR) readProfile(img image.Image, opts *Options, p *Profile, area image
 		g := glyphs[i]
 		if cur == nil || g.line != prev.line {
 			flushLine()
-			cur = &Line{Direction: dir, Lang: p.Language}
+			cur = &Line{Direction: dir, Lang: p.Language, Block: -1, Column: -1}
 		}
 		// A glossed glyph is a whole word (logograph): break
 		// before every glyph after the first in the line.

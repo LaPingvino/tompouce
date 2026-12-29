@@ -82,6 +82,12 @@ type Page struct {
 	// filled only when Options.Diagnostics or Options.Trace
 	// was set; nil otherwise. See diagnostics.go.
 	Diagnostics *Diagnostics
+	// Structure is the structure stage's evidence for this
+	// page (blocks, columns, roles, spot/text ink), filled
+	// on model page reads: the analysis recognition ran in
+	// context of. Nil on single-line/template/baseline
+	// paths. Structure() runs it alone, without OCR.
+	Structure *Structure
 	// Regions are the page's regions in reading order (see
 	// Region.Order). This is the primary shape; Lines flattens it.
 	// OutputForm is the primary rendering this page was read
@@ -197,6 +203,13 @@ type Region struct {
 	// Order is the region's reading-order index on the page,
 	// 0-based. Regions are also stored sorted by it.
 	Order int
+	// Role is the region's measured block shape (heading,
+	// dialogue, header, table...), Confidence 0..1 in the
+	// call, Evidence the reasons as text. Zero Role is
+	// BlockBody; evidence, not a document verdict.
+	Role       BlockRole
+	Confidence float64
+	Evidence   []string
 }
 
 // Cell is one cell of a table region.
@@ -257,6 +270,13 @@ type Line struct {
 	// Words are the line's words, in reading order. Nil means
 	// layout only: no text is claimed for this line.
 	Words []Word
+	// Role is the line's measured shape (heading, dialogue,
+	// header, table-cell...); Block and Column index
+	// Page.Structure's blocks/columns (-1 unknown/none).
+	// Zero Role is LineBody.
+	Role   LineRole
+	Block  int
+	Column int
 }
 
 // Style is typographic evidence for a word: what a heading-by-bold

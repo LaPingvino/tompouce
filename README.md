@@ -65,10 +65,12 @@ regions read — measured below), skew is measured and
 corrected (global shear, local strip warp when the page
 disagrees with itself; `Page.Skew`/`Line.Skew` report what
 was adjusted, boxes stay in original coordinates,
-`NoDeskew` opts out), tables and graphics are not
-classified, and general multi-column order is
+`NoDeskew` opts out), structure analysis classifies blocks/columns/roles/table
+cells/figure/staff/spot ink as evidence (formula regions
+undetected), and Read's text order stays
 bands-top-to-bottom/segments-left-to-right (dual dialogue as
-line pairs, matching the oracle). Give a tight crop a couple
+line pairs, matching the oracle; column-major order is
+Structure evidence for the consumer to regroup by). Give a tight crop a couple
 of pixels of paper margin: glyphs flush to the border cost a
 word on the fixture.
 
@@ -299,7 +301,13 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   charset (from the profile, else the parsed model; nil while
   unknown, never faked). Cache keys should include it.
 - `Layout(ctx, img, opts)` — found line segments with ink
-  boxes, columns split, no text claimed.
+  boxes, columns split, roles, no text claimed.
+- `Structure(ctx, img, opts)` — the structure stage alone:
+  blocks/columns/line roles/table cells/graphics and
+  spot-vs-text ink classification, confidence + evidence
+  text, no text claimed, no model needed. `Read` attaches
+  it as `Page.Structure`; `Options.RegionHints` tunes
+  per-block decoding (charset/lexicon/bias/dictionary/skip).
 - **Instrumentation** (`Options.Diagnostics` → `Page.Diagnostics`,
   `Options.Trace func(TraceEvent)`, `cmd/tompouce -debug DIR`):
   decoder mode/beam/dictionary, model identity, ink evidence
@@ -705,8 +713,33 @@ ratchet floor in the same change:
    line as its dot band (synthetic regression; real-scan
    spread unchanged within a word, low-confidence 48→45).
    Limits: tight crops want a few pixels of paper margin,
-   tables/graphics unclassified, general multi-column
-   reading order beyond the band rule later.
+   formula regions undetected, general multi-column
+   reading order is structure evidence (below), not a
+   reordering of Read's text.
+   **Structure-first (0.13.0):** `Structure(ctx, img, opts)`
+   runs deskew + layout + classification alone — blocks
+   (body/heading/dialogue/header/footer/caption/table/
+   figure/music roles with confidence + evidence text),
+   columns with column-major suggested order, line roles,
+   table cells, staff/figure graphics, and spot-vs-text
+   classification of every ink component (garbage predicted
+   spot, not characters) — no text claimed, no model
+   needed, layout cost not recognition cost. `Read` runs
+   the same analysis first and recognises in context:
+   `Page.Structure`, region/line roles, figure-ink segments
+   not recognised by default (counted), and
+   `Options.RegionHints func(StructureBlock) *RegionOptions`
+   tunes decoding per block (charset replaces, blacklist
+   unions, lexicon appends, bias adds, dictionary replaces,
+   `NoDictionary`, `Skip` for header/footer junk). No hints
+   = previous text exactly (ratchet F1 0.971/CER 0.023
+   unchanged); structure is evidence, the consumer still
+   guesses the document model. Measured on a private
+   dirty-scan subset (6 pages, local only): structure found
+   header/footer blocks on every page and 1,211 spot ink
+   pieces; a `RegionHints` skip of header/footer blocks
+   moved dictionary hit 0.885→0.901, junk lines 32→23,
+   low-confidence words 14→6.
 5. **Beam decoding** — done. CTC prefix beam search
    (blank/non-blank mass split, specials folded into blank,
    deterministic tie-breaking; width 1 is greedy exactly)

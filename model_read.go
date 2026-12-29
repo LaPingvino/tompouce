@@ -251,7 +251,41 @@ type decodePlan struct {
 	diag    DecoderDiagnostics
 }
 
-func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
+// decodePlanForBlock is decodePlan with a RegionOptions
+// override merged over the page options: charset replaces,
+// blacklist unions, lexicon appends, bias adds, dictionary
+// replaces, NoDictionary disables. Nil override is the
+// page plan unchanged.
+func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *RegionOptions) decodePlan {
+	if override != nil {
+		eff := Options{}
+		if opts != nil {
+			eff = *opts
+		}
+		if override.Charset != "" {
+			eff.Charset = override.Charset
+		}
+		eff.Blacklist += override.Blacklist
+		eff.Lexicon = append(append([]string(nil), eff.Lexicon...), override.Lexicon...)
+		if override.Bias != nil {
+			if eff.Bias != nil {
+				pageBias, blockBias := eff.Bias, override.Bias
+				eff.Bias = func(prefix string, next rune) float64 {
+					return pageBias(prefix, next) + blockBias(prefix, next)
+				}
+			} else {
+				eff.Bias = override.Bias
+			}
+		}
+		if override.Dictionary != nil {
+			eff.Dictionary = override.Dictionary
+		}
+		if override.NoDictionary {
+			eff.Dictionary = BuildDictionary(nil)
+			eff.NoAutoDictionary = true
+		}
+		opts = &eff
+	}
 	// Extract the auto-dictionary only when it could be the
 	// base: no supplied dictionary (reader or per-read) and
 	// no opt-out. Override and opt-out reads never pay the
@@ -502,7 +536,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 		return nil, false, fmt.Errorf("tompouce: supplied TrainingData is not a runnable LSTM model: %w", err)
 	}
 	lang := o.modelLang(opts, m)
-	plan := o.decodePlan(opts, m, lang)
+	plan := o.decodePlan(opts, m, lang, nil)
 	deskewStart := time.Now()
 	deskew := planDeskew(img, area, o.noDeskew(opts))
 	workImg, workArea := img, area
@@ -536,6 +570,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 		warnings = append(warnings, w)
 	}
 	line := Line{
+		Block: -1, Column: -1,
 		Box:       area,
 		Direction: modelDirection(m),
 		Lang:      lang,
@@ -594,7 +629,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		return nil, false, fmt.Errorf("tompouce: supplied TrainingData is not a runnable LSTM model: %w", err)
 	}
 	lang := o.modelLang(opts, m)
-	plan := o.decodePlan(opts, m, lang)
+	plan := o.decodePlan(opts, m, lang, nil)
 	deskewStart := time.Now()
 	deskew := planDeskew(img, area, o.noDeskew(opts))
 	workImg, workArea := img, area
@@ -604,7 +639,58 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	deskewDur := time.Since(deskewStart)
 	tr.emit(TraceEvent{Kind: "deskew", Stage: StagePreprocess, Message: deskew.warning(), Value: deskew.deg, Duration: deskewDur})
 	layoutStart := time.Now()
-	found, layoutDiag, inkDiag := findLinesDiag(workImg, workArea, opts.diagnosticsWanted())
+	found, layoutDiag, inkDiag, ink := findLinesFull(workImg, workArea)
+	// Structure first, OCR in context: classify blocks/
+	// columns/roles/spots, map evidence to original
+	// coordinates, then recognise each line with its
+	// block's decode plan (page plan unless RegionHints
+	// tunes the block).
+	st := analyzeStructure(workArea, found, layoutDiag, inkDiag, ink)
+	st.Bounds = img.Bounds()
+	st.DPI = opts.dpi()
+	st.Quality = qualityFromInk(inkDiag)
+	if deskew.known {
+		st.Skew, st.SkewKnown = deskew.deg, true
+	}
+	mapStructure(st, deskew)
+	linePlans := make([]decodePlan, len(found))
+	skipLine := make([]bool, len(found))
+	hintedBlocks, skippedBlocks := 0, 0
+	for i := range linePlans {
+		linePlans[i] = plan
+	}
+	// Figure-ink segments are not recognised by default:
+	// garbage seen as characters is the failure structure
+	// exists to prevent. Counted in Warnings below.
+	for i := range found {
+		if st.Lines[i].Role == LineFigure {
+			skipLine[i] = true
+		}
+	}
+	if opts != nil && opts.RegionHints != nil {
+		for _, block := range st.Blocks {
+			ro := opts.RegionHints(block)
+			if ro == nil {
+				continue
+			}
+			if block.Role == BlockFigure && !ro.Skip {
+				for _, li := range block.LineIndexes {
+					skipLine[li] = false
+				}
+			}
+			hintedBlocks++
+			if ro.Skip {
+				skippedBlocks++
+			}
+			bp := o.decodePlan(opts, m, lang, ro)
+			for _, li := range block.LineIndexes {
+				linePlans[li] = bp
+				if ro.Skip {
+					skipLine[li] = true
+				}
+			}
+		}
+	}
 	layoutDur := time.Since(layoutStart)
 	tr.emit(TraceEvent{Kind: "layout", Stage: StageLayout, Message: "line segments found (work-image coordinates under deskew)", Count: len(found), Duration: layoutDur})
 	for _, rj := range layoutDiag.Rejected {
@@ -623,8 +709,10 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	// serial rather than silently changing its contract; the
 	// dictionary/charset hooks are read-only closures.
 	workers := min(runtime.GOMAXPROCS(0), len(found))
-	if plan.opts.Bias != nil {
-		workers = 1
+	for i := range linePlans {
+		if linePlans[i].opts.Bias != nil {
+			workers = 1
+		}
 	}
 	if workers < 1 {
 		workers = 1
@@ -651,7 +739,14 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 				crop := image.Rect(fl.Box.Min.X-padX, fl.Box.Min.Y-padY,
 					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(workArea)
 				lineStart := time.Now()
-				words, tensorDiag, err := recognizeWords(m, workImg, crop, fl.Box, plan)
+				var words []Word
+				var tensorDiag TensorDiagnostics
+				var err error
+				if skipLine[i] {
+					tr.emit(TraceEvent{Kind: "region-skipped", Stage: StageRecognise, Message: "block skipped by RegionHints", Box: fl.Box})
+				} else {
+					words, tensorDiag, err = recognizeWords(m, workImg, crop, fl.Box, linePlans[i])
+				}
 				if err != nil {
 					words = nil
 					lineErrs[i] = err
@@ -671,6 +766,10 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					Direction: modelDirection(m),
 					Lang:      lang,
 					Words:     words,
+					Size:      st.Lines[i].Size,
+					Role:      st.Lines[i].Role,
+					Block:     st.Lines[i].Block,
+					Column:    st.Lines[i].Column,
 				}
 				lineDiags[i] = LineDiagnostics{
 					Index: i, Box: fl.Box, Band: fl.Band, Crop: crop,
@@ -734,6 +833,9 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	for i := range layoutDiag.Rejected {
 		layoutDiag.Rejected[i].Box = deskew.mapBox(layoutDiag.Rejected[i].Box)
 	}
+	for i := range inkDiag.Spots {
+		inkDiag.Spots[i].Box = deskew.mapBox(inkDiag.Spots[i].Box)
+	}
 	// Junk-line suppression: dirt segments that survived
 	// layout recognise as a punctuation fragment or two at
 	// low confidence. A line with at most two letters and
@@ -741,11 +843,17 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	// counted in Warnings, never silently; scene numbers
 	// and short real lines read at high confidence and
 	// stay. Empty recognitions (no words, no error) go too.
-	suppressed := 0
+	suppressed, skippedLines := 0, 0
+	var keptIdx []int
 	{
 		var kf []layoutLine
 		var kl []Line
 		for i, ln := range lines {
+			if skipLine[i] {
+				skippedLines++
+				lineDiags[i].Suppressed = true
+				continue
+			}
 			alpha, conf := 0, 0.0
 			for _, w := range ln.Words {
 				conf += w.Confidence
@@ -763,12 +871,20 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 			}
 			kf = append(kf, found[i])
 			kl = append(kl, ln)
+			keptIdx = append(keptIdx, i)
 		}
 		found, lines = kf, kl
 	}
 	layoutDiag.Suppressed = suppressed
 	warnings := []string{
-		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, projection-variance deskew, tables/graphics not classified)",
+		"real LSTM engine, " + plan.summary + "; structure-first layout: layout is ink-projection line finding with column split, then block/column/role/spot-ink classification in Page.Structure (formula regions not detected)",
+	}
+	warnings = append(warnings, st.Warnings...)
+	if hintedBlocks > 0 {
+		warnings = append(warnings, fmt.Sprintf("RegionHints tuned %d block(s), %d skipped", hintedBlocks, skippedBlocks))
+	}
+	if skippedLines > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d line(s) in skipped blocks not recognised (RegionHints Skip)", skippedLines))
 	}
 	if w := deskew.warning(); w != "" {
 		warnings = append(warnings, w)
@@ -783,12 +899,14 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		warnings = append(warnings, fmt.Sprintf("%d line segment(s) could not be recognised and carry no words", failed))
 	}
 	page = &Page{
-		Bounds:   img.Bounds(),
-		DPI:      opts.dpi(),
-		Language: lang,
-		Warnings: warnings,
-		Quality:  qualityFromInk(inkDiag),
-		Regions:  groupRegions(found, lines, lang),
+		Bounds:    img.Bounds(),
+		DPI:       opts.dpi(),
+		Language:  lang,
+		Warnings:  warnings,
+		Quality:   qualityFromInk(inkDiag),
+		Regions:   regionsFromStructure(keptIdx, found, lines, lang, st),
+		Structure: st,
+		Graphics:  st.Graphics,
 	}
 	if deskew.known {
 		page.Skew, page.SkewKnown = deskew.deg, true

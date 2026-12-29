@@ -598,7 +598,7 @@ func (o *OCR) readColumnSlice(img image.Image, opts *Options, p *Profile, area i
 			}
 			words = append(words, image.Rect(b.x0, area.Min.Y+y0, b.x1, area.Min.Y+y1+1))
 		}
-		line := Line{Direction: p.Direction, Lang: p.Language, Size: float64(b.x1 - b.x0)}
+		line := Line{Direction: p.Direction, Lang: p.Language, Size: float64(b.x1 - b.x0), Block: -1, Column: -1}
 		for _, wb := range words {
 			glyphs := p.sliceWord(ink, dark, wb, allowed)
 			word := Word{Box: wb, Lang: p.Language}
