@@ -106,7 +106,7 @@ dropped as scanner dust:
 |---|---|---|
 | clean | 0.971 | 0.971 / 0.023 |
 | specks, 0.1% black pixels | 0.085 | 0.865 / 0.046 |
-| spot clusters (dirty paper) | page-fusing | 0.855 / 0.085 |
+| spot clusters (dirty paper) | page-fusing | 0.879 / 0.058 |
 | low contrast, ink 175 on 255 | 0.000 | 0.971 / 0.023 |
 | grey paper, ink 0 on 140 | 0.914 | 0.971 / 0.023 |
 | blur, 3x3 box twice | 0.200 | 0.857 / 0.050 |

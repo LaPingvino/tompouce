@@ -486,11 +486,44 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		opts.recogniseDone(n, len(found))
 	}
 	wg.Wait()
+	// Junk-line suppression: dirt segments that survived
+	// layout recognise as a punctuation fragment or two at
+	// low confidence. A line with at most two letters and
+	// mean word confidence under 0.5 is suppressed and
+	// counted in Warnings, never silently; scene numbers
+	// and short real lines read at high confidence and
+	// stay. Empty recognitions (no words, no error) go too.
+	suppressed := 0
+	{
+		var kf []layoutLine
+		var kl []Line
+		for i, ln := range lines {
+			alpha, conf := 0, 0.0
+			for _, w := range ln.Words {
+				conf += w.Confidence
+				for _, r := range w.Text {
+					if unicode.IsLetter(r) {
+						alpha++
+					}
+				}
+			}
+			if len(ln.Words) == 0 || (alpha <= 2 && conf/float64(len(ln.Words)) < 0.5) {
+				suppressed++
+				continue
+			}
+			kf = append(kf, found[i])
+			kl = append(kl, ln)
+		}
+		found, lines = kf, kl
+	}
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, no skew correction, tables/graphics not classified)",
 	}
 	if len(found) == 0 {
 		warnings = append(warnings, "no ink lines found in the read area: blank page, or ink too faint for the layout threshold")
+	}
+	if suppressed > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d junk line(s) suppressed (empty, or <=2 letters at mean confidence <0.5)", suppressed))
 	}
 	if failed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d line segment(s) could not be recognised and carry no words", failed))
