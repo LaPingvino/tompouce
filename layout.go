@@ -1,8 +1,11 @@
 package tompouce
 
-// Page layout, make-it-work slice: find text lines on a clean
-// scan by ink projection, split side-by-side columns apart,
-// group lines into regions. No skew correction, no table or
+// Page layout, make-it-work slice: find text lines by ink
+// projection over an adaptive ink threshold (inkMap: faint
+// print, grey paper, blur and scanner specks read; see
+// degraded_test.go for the measured floors), split
+// side-by-side columns apart, group lines into regions. No
+// skew correction, no table or
 // graphics classification yet — a ruled table or a photograph
 // will come out as line-shaped ink and say so only by reading
 // badly; Warnings name the heuristic so nobody mistakes this
@@ -50,12 +53,11 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		return nil
 	}
 	w, h := b.Dx(), b.Dy()
-	ink := make([]bool, w*h)
+	ink := inkMap(img, b)
 	rowInk := make([]int, h)
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			if inkAt(img, b.Min.X+x, b.Min.Y+y) {
-				ink[y*w+x] = true
+			if ink[y*w+x] {
 				rowInk[y]++
 			}
 		}
@@ -180,4 +182,119 @@ func groupRegions(found []layoutLine, lines []Line, lang string) []Region {
 		r.Lines = append(r.Lines, l)
 	}
 	return regions
+}
+
+// inkMap thresholds area into ink/paper adaptively: paper is
+// the median luminance, ink core the 0.1th percentile, the
+// threshold their midpoint. A clean black-on-white page gets
+// the old mid-grey threshold (255+0)/2, capped at 128 when
+// the core is truly dark so anti-aliased edges keep their
+// old classification; faint print (ink 175 on 255) thresholds
+// at 215 instead of finding no ink at all, and blurred
+// strokes (core ~121) at 188, reconnecting what mid-grey
+// fragmented. Contrast under 40 levels is declared blank
+// rather than thresholding noise. Isolated single ink pixels
+// (scanner dust) are removed: real glyph parts, punctuation
+// dots included, touch a neighbour.
+func inkMap(img image.Image, b image.Rectangle) []bool {
+	w, h := b.Dx(), b.Dy()
+	lum := make([]uint8, w*h)
+	var hist [256]int
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			v := lumAt(img, b.Min.X+x, b.Min.Y+y)
+			lum[y*w+x] = v
+			hist[v]++
+		}
+	}
+	pct := func(frac float64) int {
+		want := int(frac * float64(w*h))
+		cum := 0
+		for v, c := range hist {
+			cum += c
+			if cum > want {
+				return v
+			}
+		}
+		return 255
+	}
+	paper, core := pct(0.5), pct(0.001)
+	ink := make([]bool, w*h)
+	if paper-core < 40 {
+		return ink
+	}
+	thr := (paper + core) / 2
+	if core < 100 && thr > 128 {
+		thr = 128
+	}
+	for i, v := range lum {
+		ink[i] = int(v) < thr
+	}
+	// Drop isolated specks.
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if !ink[y*w+x] {
+				continue
+			}
+			near := false
+			for dy := -1; dy <= 1 && !near; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx, ny := x+dx, y+dy
+					if nx >= 0 && ny >= 0 && nx < w && ny < h && ink[ny*w+nx] {
+						near = true
+						break
+					}
+				}
+			}
+			if !near {
+				ink[y*w+x] = false
+			}
+		}
+	}
+	return ink
+}
+
+// lumAt is the un-premultiplied 8-bit luminance of a pixel,
+// 255 for fully transparent. Like inkAt it fast-paths the
+// common concrete types Pix-direct, replicating each type's
+// RGBA() arithmetic exactly; other types fall back to At.
+func lumAt(img image.Image, x, y int) uint8 {
+	switch im := img.(type) {
+	case *image.RGBA:
+		i := im.PixOffset(x, y)
+		r, g, bl, a := im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3]
+		return lumRGBA(uint32(r)|uint32(r)<<8, uint32(g)|uint32(g)<<8,
+			uint32(bl)|uint32(bl)<<8, uint32(a)|uint32(a)<<8)
+	case *image.NRGBA:
+		i := im.PixOffset(x, y)
+		r, g, bl, a := uint32(im.Pix[i]), uint32(im.Pix[i+1]), uint32(im.Pix[i+2]), uint32(im.Pix[i+3])
+		r |= r << 8
+		g |= g << 8
+		bl |= bl << 8
+		a |= a << 8
+		r = r * a / 0xffff
+		g = g * a / 0xffff
+		bl = bl * a / 0xffff
+		return lumRGBA(r, g, bl, a)
+	case *image.Gray:
+		return im.Pix[im.PixOffset(x, y)]
+	}
+	r, g, bl, a := img.At(x, y).RGBA()
+	return lumRGBA(r, g, bl, a)
+}
+
+func lumRGBA(r, g, bl, a uint32) uint8 {
+	if a == 0 {
+		return 255
+	}
+	l := (299*r + 587*g + 114*bl) / 1000
+	// Un-premultiply: scale by full alpha.
+	l = l * 0xffff / a
+	if l > 0xffff {
+		l = 0xffff
+	}
+	return uint8(l >> 8)
 }

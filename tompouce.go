@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.6.1-speed"
+const Version = "0.7.0-robust"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -596,8 +596,9 @@ func (o *OCR) sitelenPackFor(opts *Options) (LanguagePack, bool, bool) {
 // Ink-projection line finding with column split at wide gaps
 // (layout.go): side-by-side columns come back as separate
 // segments in reading order, bands top to bottom, segments
-// left to right. Clean scans; no skew correction. A blank
-// page gives no lines.
+// left to right. The ink threshold adapts to the page
+// (faint print and grey paper read); no skew correction. A
+// blank page gives no lines.
 func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Line, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

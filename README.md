@@ -50,10 +50,14 @@ No model still gets the
 deliberately nonsensical baseline: ink bounding box, one word
 `tompouce`, confidence 0, and a warning saying so. Nothing is
 faked in either path. Layout limits, stated in `Warnings` on
-every page read: clean scans, no skew correction, tables and
-graphics not classified, general multi-column order is
+every page read: the ink threshold adapts to the page (faint
+print, grey paper, blur, scanner specks read — measured
+below), but there is no skew correction, tables and graphics
+are not classified, and general multi-column order is
 bands-top-to-bottom/segments-left-to-right (dual dialogue as
-line pairs, matching the oracle).
+line pairs, matching the oracle). Give a tight crop a couple
+of pixels of paper margin: glyphs flush to the border cost a
+word on the fixture.
 
 Line-level measurement (2026-12-28): the oracle's 12 line
 boxes on the fixture page, padded as a layout crop pads
@@ -87,6 +91,31 @@ new measured value in the same change. `TestBeamRatchet` holds the
 beam path to the same floor; measured identical (F1 0.971,
 CER 0.023) — the fixture is clean enough that greedy and beam
 agree, and the default read stays greedy.
+
+Degraded pages (2026-12-29): the fixture page with variants
+generated in code (`degraded_test.go`, fixed seeds, no binary
+fixtures), layout + eng + greedy against the same oracle
+transcript. The layout ink threshold is adaptive — paper is
+the median luminance, ink core the 0.1th percentile,
+threshold their midpoint (capped at mid-grey when the core
+is truly dark, so clean pages classify as before), contrast
+under 40 levels declared blank, isolated single ink pixels
+dropped as scanner dust:
+
+| variant | before | after (F1 / CER) |
+|---|---|---|
+| clean | 0.971 | 0.971 / 0.023 |
+| specks, 0.1% black pixels | 0.085 | 0.865 / 0.046 |
+| low contrast, ink 175 on 255 | 0.000 | 0.971 / 0.023 |
+| grey paper, ink 0 on 140 | 0.914 | 0.971 / 0.023 |
+| blur, 3x3 box twice | 0.200 | 0.857 / 0.050 |
+| Gaussian noise sigma 15 / 30 | — | 0.971 / 0.933 |
+| skew 1° / 2° (limit, uncorrected) | — | 0.820 / 0.375 |
+| tight crop, glyphs at border / +2px | — | 0.952 / 0.971 |
+
+`TestDegradedPages` pins floors under the after values; skew
+is the standing limit — 1° already merges line bands, 2°
+reads barely a third of the words.
 
 Beam measured on rendered lines (2026-12-29, eng model,
 DejaVu/Liberation/Lato, degraded size/contrast/noise/blur):
@@ -548,9 +577,13 @@ ratchet floor in the same change:
    CER 0.981) to F1 0.971 / CER 0.023, structure valid,
    17 segment lines and 54 words against the oracle's 12
    and 51 — every oracle word matched, plus three scene
-   numbers the oracle dropped. Limits: clean scans, no skew
-   correction, tables/graphics unclassified, general
-   multi-column reading order beyond the band rule later.
+   numbers the oracle dropped. Adaptive ink threshold
+   (2026-12-29): faint print, grey paper, blur and scanner
+   specks read at the degraded floors measured above; clean
+   page unchanged. Limits: no skew correction (1° F1 0.820,
+   2° 0.375), tight crops want a few pixels of paper margin,
+   tables/graphics unclassified, general multi-column
+   reading order beyond the band rule later.
 5. **Beam decoding** — done. CTC prefix beam search
    (blank/non-blank mass split, specials folded into blank,
    deterministic tie-breaking; width 1 is greedy exactly)

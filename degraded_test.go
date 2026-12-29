@@ -1,0 +1,249 @@
+package tompouce_test
+
+import (
+	"context"
+	"image"
+	"image/color"
+	_ "image/png"
+	"math"
+	"math/rand"
+	"os"
+	"testing"
+
+	"github.com/LaPingvino/tompouce"
+	"github.com/LaPingvino/tompouce/internal/score"
+)
+
+// Degraded-page robustness, measured 2026-12-29 on the fixture
+// page with the variants generated below (deterministic seeds,
+// no binary fixtures). Before the adaptive ink threshold in
+// layout.go: specks F1 0.085, low contrast 0.000 (no ink found
+// at all), grey paper 0.914, blur 0.200. After: specks 0.865,
+// low contrast 0.971, grey paper 0.971, blur 0.857, clean page
+// unchanged at 0.971 / CER 0.023. Skew is not corrected and
+// stays a stated limit: 1° reads 0.820, 2° 0.375. Gaussian
+// noise sigma 15/30 reads 0.971/0.933. Glyphs cropped flush
+// to the border read 0.952; 2px of paper margin restores
+// 0.971. Floors sit under the measured values; they may only
+// rise.
+func TestDegradedPages(t *testing.T) {
+	eng, err := os.ReadFile("testdata/eng.traineddata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := os.ReadFile("testdata/oracle.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := greyFixture(t)
+	variants := []struct {
+		name    string
+		img     *image.Gray
+		floorF1 float64
+		ceilCER float64
+	}{
+		{"clean", cloneGrey(src), 0.97, 0.03},
+		{"specks0.1pct", specks(src), 0.80, 0.10},
+		{"lowcontrast-ink175", remap(src, 175, 255), 0.94, 0.06},
+		{"greypaper140", remap(src, 0, 140), 0.94, 0.06},
+		{"blur3x3x2", blur(src), 0.80, 0.10},
+		{"noise15", noise(src, 15), 0.94, 0.06},
+		{"noise30", noise(src, 30), 0.88, 0.08},
+		{"skew1deg-limit", skew(src, 1), 0.75, 0.20},
+		{"skew2deg-limit", skew(src, 2), 0.30, 0.65},
+		{"tightcrop-limit", tightCrop(src, 0), 0.90, 0.08},
+		{"tightcrop2px-limit", tightCrop(src, 2), 0.94, 0.06},
+	}
+	reader := &tompouce.OCR{Language: "en", TrainingData: eng}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			hocr, err := reader.HOCR(context.Background(), v.img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := score.HOCR(string(expected), hocr, v.img.Bounds())
+			t.Logf("%s: %s", v.name, r)
+			if !r.Structure.Valid() {
+				t.Errorf("hOCR structure broken: %s", r)
+			}
+			if r.F1 < v.floorF1 {
+				t.Errorf("word F1 %.3f below floor %.3f", r.F1, v.floorF1)
+			}
+			if r.CER > v.ceilCER {
+				t.Errorf("CER %.3f above ceiling %.3f", r.CER, v.ceilCER)
+			}
+		})
+	}
+}
+
+// Contrast under 40 levels is blank, not noise to threshold:
+// a faint smudge page yields no lines. Faint-but-real print
+// (ink 175 on 255) does yield lines.
+func TestLayoutContrastFloor(t *testing.T) {
+	page := func(ink, paper uint8) *image.Gray {
+		img := image.NewGray(image.Rect(0, 0, 400, 120))
+		for i := range img.Pix {
+			img.Pix[i] = paper
+		}
+		for y := 10; y < 20; y++ {
+			for x := 10; x < 110; x++ {
+				img.SetGray(x, y, color.Gray{ink})
+			}
+		}
+		return img
+	}
+	lines, err := tompouce.New().Layout(context.Background(), page(215, 240), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 0 {
+		t.Errorf("contrast-25 page lines %v, want none", lines)
+	}
+	lines, err = tompouce.New().Layout(context.Background(), page(175, 255), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 {
+		t.Errorf("faint print lines %v, want 1", lines)
+	}
+}
+
+func greyFixture(t *testing.T) *image.Gray {
+	t.Helper()
+	f, err := os.Open("testdata/page.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	g := image.NewGray(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			g.Set(x, y, img.At(b.Min.X+x, b.Min.Y+y))
+		}
+	}
+	return g
+}
+
+func cloneGrey(g *image.Gray) *image.Gray {
+	c := image.NewGray(g.Bounds())
+	copy(c.Pix, g.Pix)
+	return c
+}
+
+// remap sends ink (0) to lo and paper (255) to hi, linearly.
+func remap(src *image.Gray, lo, hi float64) *image.Gray {
+	out := cloneGrey(src)
+	for i, p := range out.Pix {
+		out.Pix[i] = uint8(lo + float64(p)/255*(hi-lo))
+	}
+	return out
+}
+
+// specks: 0.1% of pixels black, scanner dust. Seed fixed.
+func specks(src *image.Gray) *image.Gray {
+	out := cloneGrey(src)
+	rng := rand.New(rand.NewSource(7))
+	for i := range out.Pix {
+		if rng.Float64() < 0.001 {
+			out.Pix[i] = 0
+		}
+	}
+	return out
+}
+
+func noise(src *image.Gray, sigma float64) *image.Gray {
+	out := cloneGrey(src)
+	rng := rand.New(rand.NewSource(42))
+	for i, p := range out.Pix {
+		v := float64(p) + rng.NormFloat64()*sigma
+		out.Pix[i] = uint8(math.Max(0, math.Min(255, math.Round(v))))
+	}
+	return out
+}
+
+// blur: 3x3 box twice, roughly Gaussian sigma 1.
+func blur(src *image.Gray) *image.Gray {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	cur := src
+	for pass := 0; pass < 2; pass++ {
+		nxt := image.NewGray(b)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				s, n := 0, 0
+				for dy := -1; dy <= 1; dy++ {
+					for dx := -1; dx <= 1; dx++ {
+						xx, yy := x+dx, y+dy
+						if xx >= 0 && yy >= 0 && xx < w && yy < h {
+							s += int(cur.GrayAt(xx, yy).Y)
+							n++
+						}
+					}
+				}
+				nxt.SetGray(x, y, color.Gray{uint8(s / n)})
+			}
+		}
+		cur = nxt
+	}
+	return cur
+}
+
+// skew rotates about the centre, bilinear, white fill.
+func skew(src *image.Gray, deg float64) *image.Gray {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	th := deg * math.Pi / 180
+	out := image.NewGray(b)
+	cx, cy := float64(w)/2, float64(h)/2
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dx, dy := float64(x)-cx, float64(y)-cy
+			sx := cx + dx*math.Cos(th) + dy*math.Sin(th)
+			sy := cy - dx*math.Sin(th) + dy*math.Cos(th)
+			v := 255.0
+			if sx >= 0 && sy >= 0 && sx < float64(w-1) && sy < float64(h-1) {
+				x0, y0 := int(sx), int(sy)
+				fx, fy := sx-float64(x0), sy-float64(y0)
+				v = float64(src.GrayAt(x0, y0).Y)*(1-fx)*(1-fy) +
+					float64(src.GrayAt(x0+1, y0).Y)*fx*(1-fy) +
+					float64(src.GrayAt(x0, y0+1).Y)*(1-fx)*fy +
+					float64(src.GrayAt(x0+1, y0+1).Y)*fx*fy
+			}
+			out.SetGray(x, y, color.Gray{uint8(math.Round(v))})
+		}
+	}
+	return out
+}
+
+// tightCrop crops to the ink bounding box plus pad pixels of
+// paper on each side; pad 0 has glyphs touching the border.
+func tightCrop(src *image.Gray, pad int) *image.Gray {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	minX, minY, maxX, maxY := w, h, 0, 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if src.GrayAt(x, y).Y < 128 {
+				minX = min(minX, x)
+				minY = min(minY, y)
+				maxX = max(maxX, x)
+				maxY = max(maxY, y)
+			}
+		}
+	}
+	out := image.NewGray(image.Rect(0, 0, maxX-minX+1+2*pad, maxY-minY+1+2*pad))
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for y := minY; y <= maxY; y++ {
+		for x := minX; x <= maxX; x++ {
+			out.SetGray(x-minX+pad, y-minY+pad, src.GrayAt(x, y))
+		}
+	}
+	return out
+}

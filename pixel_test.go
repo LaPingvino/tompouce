@@ -29,6 +29,12 @@ func TestInkAtMatchesAt(t *testing.T) {
 				if got, want := inkAt(img, x, y), isInk(img.At(x, y)); got != want {
 					t.Fatalf("%T inkAt(%d,%d)=%v, isInk(At)=%v", img, x, y, got, want)
 				}
+				// lumAt must agree with the At-derived
+				// un-premultiplied luminance inkMap thresholds.
+				r, g, bl, a := img.At(x, y).RGBA()
+				if got, want := lumAt(img, x, y), lumRGBA(r, g, bl, a); got != want {
+					t.Fatalf("%T lumAt(%d,%d)=%d, At luminance=%d", img, x, y, got, want)
+				}
 			}
 		}
 	}

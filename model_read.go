@@ -455,7 +455,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	close(jobs)
 	wg.Wait()
 	warnings := []string{
-		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (clean scans, no skew correction, tables/graphics not classified)",
+		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, no skew correction, tables/graphics not classified)",
 	}
 	if len(found) == 0 {
 		warnings = append(warnings, "no ink lines found in the read area: blank page, or ink too faint for the layout threshold")
