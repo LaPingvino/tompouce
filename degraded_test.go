@@ -44,7 +44,7 @@ func TestDegradedPages(t *testing.T) {
 	}{
 		{"clean", cloneGrey(src), 0.97, 0.03},
 		{"specks0.1pct", specks(src), 0.80, 0.10},
-		{"spots-clusters", spots(src), 0.79, 0.13},
+		{"spots-clusters", spots(src), 0.84, 0.09},
 		{"lowcontrast-ink175", remap(src, 175, 255), 0.94, 0.06},
 		{"greypaper140", remap(src, 0, 140), 0.94, 0.06},
 		{"blur3x3x2", blur(src), 0.80, 0.10},

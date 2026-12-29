@@ -162,6 +162,36 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		merged = append(merged, bd)
 	}
 
+	// Split fused bands: skew (half a degree over a wide
+	// line drifts a full line gap) or tight leading bridges
+	// adjacent lines into one band 2-3x typical height.
+	// Split at the row-ink valley nearest the expected line
+	// pitch, recursively. The valley row itself is mostly
+	// descender/ascender tips; either side may claim it.
+	if typical > 0 {
+		var split []band
+		var rec func(bd band)
+		rec = func(bd band) {
+			if bd.bottom-bd.top <= typical*9/5 {
+				split = append(split, bd)
+				return
+			}
+			lo, hi := bd.top+typical/2, bd.bottom-typical/2
+			valley, best := lo, rowInk[lo]
+			for y := lo; y < hi; y++ {
+				if rowInk[y] < best {
+					valley, best = y, rowInk[y]
+				}
+			}
+			rec(band{bd.top, valley, bd.pixels / 2, bd.x0, bd.x1})
+			rec(band{valley, bd.bottom, bd.pixels / 2, bd.x0, bd.x1})
+		}
+		for _, bd := range merged {
+			rec(bd)
+		}
+		merged = split
+	}
+
 	var lines []layoutLine
 	for _, bd := range merged {
 		height := bd.bottom - bd.top
