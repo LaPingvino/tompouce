@@ -106,6 +106,8 @@ repo LICENSE), unless noted:
 | profiles/tok-qabp-words.tsv | 148 word→UCSUR codepoint rows from font glyph names | facts; MIT font provenance, words public domain/CC0 |
 | testdata/README.md | original provenance doc | Apache-2.0 |
 | testdata/eng.traineddata | tessdata_fast eng model, byte-identical official file, sha256 7d4322bd… | **Apache-2.0 (tesseract-ocr/tessdata_fast)** — ship: tests/ratchet pin its hashes, self-contained clone; credited in NOTICE |
+| testdata/fas.traineddata | tessdata_fast fas model, byte-identical official file, sha256 db1c0a91… | **Apache-2.0 (tesseract-ocr/tessdata_fast)** — ship: pins blank/RTL tests, self-contained clone; credited in NOTICE |
+| testdata/fas-line1/2.png, ara-line/digits/page.png, por-page.png, epo-line.png, epo-diacritics.png (+ .txt) | our renders (PIL; DejaVu Sans/Serif, Noto Naskh Arabic — fonts not redistributed, only output) | original renders; provenance + hashes in testdata/README.md |
 | testdata/page.png | copied unchanged from Lexington ocrwasm testdata (Joop's screenplay fixture, fictional ANNA/BRAM) | Lexington MIT, © Joop Kiefte — credited in NOTICE |
 | testdata/oracle.hocr, oracle.txt | Tesseract 5.3.0 (via ocrwasm) output on page.png, generated 2026-12-28 | output/facts on own fixture; provenance in testdata/README.md |
 | testdata/sitelen-pona-chart.png, sitelen-pona-page.png | rendered by generate_sitelen_pona.py from nasin-nanpa | derived from MIT font — credited in NOTICE |

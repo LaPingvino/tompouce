@@ -490,6 +490,14 @@ ratchet floor in the same change:
   package, which embeds it; identical bytes to the system
   tessdata copy. See `testdata/README.md` for the hash. It is a
   test fixture, not embedded in the package (yet).
+- `testdata/fas.traineddata` — the Persian tessdata_fast model
+  (Apache-2.0, identity recoder, blank = nullChar 2, RTL),
+  downloaded from the official tessdata_fast repo; por/epo
+  models are recipe-only (pinned URL + sha256, skip-if-absent
+  tests). Rendered line fixtures `fas-line*.png`,
+  `por-page.png`, `epo-*.png` are our own PIL renders (DejaVu /
+  Noto Naskh Arabic, fonts not redistributed). See
+  `testdata/README.md` for hashes and intended texts.
 - Traineddata format knowledge comes from the public Tesseract
   sources: `src/ccutil/tessdatamanager.h/.cpp` (container and
   component enum), `src/lstm/lstmrecognizer.cpp` (recognizer
@@ -523,7 +531,7 @@ ratchet floor in the same change:
 Apache-2.0 (see [LICENSE](LICENSE)), following Tesseract and the
 tessdata models. [NOTICE](NOTICE) credits the third-party material:
 Tesseract/tessdata_fast (Apache-2.0, including the
-`testdata/eng.traineddata` fixture), the nasin-nanpa font
+`testdata/eng.traineddata`/`fas.traineddata` fixtures), the nasin-nanpa font
 (jan Itan, MIT; glyph templates and sitelen test images derived
 from it, font itself not redistributed), the public-domain Toki
 Pona dictionary words, and Lexington's fixture page (MIT).

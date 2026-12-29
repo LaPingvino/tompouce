@@ -55,11 +55,19 @@ func (g *grid) set(x, y, d int, v float64) {
 // Model is a parsed LSTM traineddata ready to run: weight tree,
 // unicharset and recoder. Load once, RecognizeLine many times.
 type Model struct {
-	root        *traineddata.Node
-	Unichars    []traineddata.Unichar
-	Recoder     []traineddata.Recoded
-	CodeRange   int // network output classes
-	Blank       int // CTC blank code (codeRange-1 upstream)
+	root      *traineddata.Node
+	Unichars  []traineddata.Unichar
+	Recoder   []traineddata.Recoded
+	CodeRange int // network output classes
+	Blank     int // CTC blank code: the network header's nullChar
+	// RTL is true when the model's charset is majority
+	// right-to-left script (Arabic, Hebrew, ...). Such models
+	// emit characters in visual (left-to-right scan) order;
+	// decode reverses them to logical order. Detection is from
+	// the model charset, not the caller's language tag: the
+	// model decides emission order, and a fa tag on a Latin
+	// model must not reverse Latin text.
+	RTL         bool
 	InputHeight int
 	XScale      int
 	Version     string // traineddata version component
@@ -85,9 +93,24 @@ func LoadModel(data []byte) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
+	net, err := f.Network()
+	if err != nil {
+		return nil, err
+	}
+	// The CTC blank is the network header's nullChar, NOT
+	// codeRange-1 in general. eng/por/epo recode Joined/Broken
+	// onto codeRange-1 and nullChar agrees; fas has an identity
+	// recoder (codeRange == unichar count) with nullChar 2,
+	// Broken's own code, while codeRange-1 is a real character.
+	// Trust nullChar; it is what training used as blank.
+	blank := int(net.NullChar)
+	if blank < 0 || blank >= codeRange {
+		return nil, fmt.Errorf("lstm: network nullChar %d outside code range %d", blank, codeRange)
+	}
 	m := &Model{
 		root: root, Unichars: ucs, Recoder: rec,
-		CodeRange: codeRange, Blank: codeRange - 1,
+		CodeRange: codeRange, Blank: blank,
+		RTL:    charsetRTL(ucs),
 		XScale: root.XScaleFactor(), Version: f.VersionString(),
 	}
 	for _, n := range root.Flatten() {
@@ -412,4 +435,48 @@ func lstmForward(n *traineddata.Node, in *grid, summary bool) (*grid, error) {
 		}
 	}
 	return out, nil
+}
+
+// charsetRTL reports whether the unicharset's letters are
+// majority right-to-left script. Ranges: Hebrew, Arabic (incl.
+// supplements and presentation forms), Syriac, Thaana, NKo,
+// Samaritan, Mandaic. Digits and punctuation do not vote.
+func charsetRTL(ucs []traineddata.Unichar) bool {
+	rtl, ltr := 0, 0
+	for _, u := range ucs {
+		for _, r := range u.Text {
+			switch {
+			case isRTLRune(r):
+				rtl++
+			case r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' ||
+				r >= 0x00C0 && r <= 0x024F || // Latin extended
+				r >= 0x0370 && r <= 0x03FF || // Greek
+				r >= 0x0400 && r <= 0x04FF: // Cyrillic
+				ltr++
+			}
+		}
+	}
+	return rtl > 0 && rtl >= ltr
+}
+
+// isRTLRune is the strong-RTL letter test charsetRTL and the
+// decoder's visual-to-logical reversal share.
+func isRTLRune(r rune) bool {
+	switch {
+	case r >= 0x0590 && r <= 0x05FF, // Hebrew
+		r >= 0x0600 && r <= 0x06FF, // Arabic
+		r >= 0x0700 && r <= 0x074F, // Syriac
+		r >= 0x0750 && r <= 0x077F, // Arabic Supplement
+		r >= 0x0780 && r <= 0x07BF, // Thaana
+		r >= 0x07C0 && r <= 0x07FF, // NKo
+		r >= 0x0800 && r <= 0x085F, // Samaritan, Mandaic
+		r >= 0x08A0 && r <= 0x08FF, // Arabic Extended-A
+		r >= 0xFB1D && r <= 0xFDFF, // presentation forms
+		r >= 0xFE70 && r <= 0xFEFF:
+		// Arabic digits (U+0660.., U+06F0..) are weak-directional
+		// number runs, not strong RTL: they read left-to-right
+		// inside RTL text, so they must not vote or reverse.
+		return !(r >= 0x0660 && r <= 0x0669 || r >= 0x06F0 && r <= 0x06F9)
+	}
+	return false
 }

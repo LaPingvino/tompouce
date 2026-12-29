@@ -57,6 +57,17 @@ func (o *OCR) modelLang(opts *Options, m *lstm.Model) string {
 // returns its words, x mapped from timesteps into page
 // coordinates, y taken from lineBox (the ink box; cropArea
 // may be padded wider than the ink).
+// modelDirection: RTL is detected from the model charset
+// (lstm.Model.RTL), not the caller's language tag — the model
+// decides emission order. Words/chars arrive in logical order
+// from decode; their boxes stay true to the image.
+func modelDirection(m *lstm.Model) Direction {
+	if m.RTL {
+		return DirectionRTL
+	}
+	return DirectionLTR
+}
+
 func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle) ([]Word, error) {
 	line, tensor, err := m.RecognizeLine(Crop(img, cropArea))
 	if err != nil {
@@ -135,7 +146,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 			Order: 0,
 			Lines: []Line{{
 				Box:       area,
-				Direction: DirectionLTR,
+				Direction: modelDirection(m),
 				Lang:      lang,
 				Words:     words,
 			}},
@@ -174,7 +185,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		}
 		lines = append(lines, Line{
 			Box:       fl.Box,
-			Direction: DirectionLTR,
+			Direction: modelDirection(m),
 			Lang:      lang,
 			Words:     words,
 		})
