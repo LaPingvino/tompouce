@@ -668,6 +668,11 @@ ratchet floor in the same change:
    correction with outlier rejection, per-cell Otsu where
    paper differs; skew 2° F1 0.375→0.933, mixed-contrast
    0.000→0.971, real-scan low-confidence words 145→48.
+   Merge chaining fixed (0.11.1): dot-band merge qualifies
+   on constituent band heights, never the merged height, so
+   a band grown by dot merges cannot qualify the next text
+   line as its dot band (synthetic regression; real-scan
+   spread unchanged within a word, low-confidence 48→45).
    Limits: tight crops want a few pixels of paper margin,
    tables/graphics unclassified, general multi-column
    reading order beyond the band rule later.

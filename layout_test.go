@@ -135,3 +135,55 @@ func TestFindLinesTightLeading(t *testing.T) {
 		}
 	}
 }
+
+// Merge chaining: a band grown by dot merges must not
+// qualify the next text line as its dot band. Sequence:
+// text 40, dot 16, dot 16, text 36, gaps 2, under headings
+// that set typical height 80. Qualifying on merged height
+// chained all four into one band (40+2+16=58, +2+16=76,
+// then the 36px line is "small" against 76 and the total
+// cap grows with the band: 76+2+36=114 <= 76*3/2);
+// qualifying on constituent base height caps the merged
+// band at 40*3/2=60, so the chain stops and the second
+// text line reads in its own segment.
+func TestFindLinesMergeChaining(t *testing.T) {
+	img := image.NewGray(image.Rect(0, 0, 400, 800))
+	for y := 0; y < 800; y++ {
+		for x := 0; x < 400; x++ {
+			img.SetGray(x, y, color.Gray{255})
+		}
+	}
+	block := func(x0, y0, x1, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				img.SetGray(x, y, color.Gray{0})
+			}
+		}
+	}
+	// Headings: typical band height 80, pixel-dominant.
+	block(10, 10, 390, 90)
+	block(10, 130, 390, 210)
+	block(10, 250, 390, 330)
+	// The chaining sequence.
+	block(10, 380, 200, 420) // text, 40
+	block(10, 422, 200, 438) // dot band, 16, gap 2
+	block(10, 440, 200, 456) // dot band, 16, gap 2
+	block(10, 458, 200, 494) // text, 36, gap 2
+	found := findLines(img, img.Bounds())
+	for _, fl := range found {
+		if fl.Box.Min.Y <= 380 && fl.Box.Max.Y >= 494 {
+			t.Fatalf("chained into one segment: %+v", found)
+		}
+	}
+	// The second text line is in a segment that starts at
+	// or after the second dot band, not fused to the first.
+	ok := false
+	for _, fl := range found {
+		if fl.Box.Min.Y >= 440 && fl.Box.Max.Y == 494 {
+			ok = true
+		}
+	}
+	if !ok {
+		t.Errorf("second text line not in its own segment: %+v", found)
+	}
+}

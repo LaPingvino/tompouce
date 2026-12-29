@@ -74,7 +74,15 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 			}
 		}
 	}
-	type band struct{ top, bottom, pixels, x0, x1 int } // bottom exclusive
+	// base is the tallest constituent band merged into this
+	// one. Merge qualification uses base, never the merged
+	// height: a band grown by dot merges must not thereby
+	// qualify the next text line as its dot band (merge
+	// chaining, tight-leading real scan page 110).
+	type band struct {
+		top, bottom, pixels, x0, x1 int // bottom exclusive
+		base                        int
+	}
 	var bands []band
 	for y := 0; y < h; {
 		if rowInk[y] == 0 {
@@ -88,7 +96,7 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 			x1 = max(x1, rowMax[y])
 			y++
 		}
-		bands = append(bands, band{top, y, pixels, x0, x1})
+		bands = append(bands, band{top: top, bottom: y, pixels: pixels, x0: x0, x1: x1, base: y - top})
 	}
 	// Typical text-band height: median over ink-heavy bands.
 	// It caps dot merges and identifies speck bands below.
@@ -144,14 +152,21 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		if n := len(merged); n > 0 {
 			prev := &merged[n-1]
 			gap := bd.top - prev.bottom
-			ph, bh := prev.bottom-prev.top, bd.bottom-bd.top
-			// Anti-chain: a dot/accent merge grows the band by
-			// at most half the taller height. Without this, a
-			// spotty scan's speck bands between lines chain:
-			// each merge makes prev taller, until a whole text
-			// band counts as the "small" band and the page
-			// fuses into one segment (real 300dpi scan,
-			// 2026-12-29: 3137px line, 3 words a page).
+			// Qualify on constituent heights (prev.base, bh),
+			// never on prev's merged height. The merged
+			// height grows with every dot merge; qualifying
+			// on it lets each merge make the next band look
+			// more like a dot band — merge chaining. A
+			// spotty scan's speck bands between lines chained
+			// this way until a whole text band counted as
+			// "small" and the page fused into one segment
+			// (real 300dpi scan, 2026-12-29: 3137px line, 3
+			// words a page), and a tight-leading page still
+			// chained after deskew (page 110 of the same
+			// scan). Total merged height is likewise capped
+			// against the taller constituent, not against
+			// the already-grown band.
+			ph, bh := prev.base, bd.bottom-bd.top
 			if gap <= max(1, max(ph, bh)/4) && min(ph, bh)*2 <= max(ph, bh) &&
 				bd.bottom-prev.top <= max(ph, bh)*3/2 &&
 				(typical == 0 || bd.bottom-prev.top <= typical*7/4) {
@@ -159,6 +174,7 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 				prev.pixels += bd.pixels
 				prev.x0 = min(prev.x0, bd.x0)
 				prev.x1 = max(prev.x1, bd.x1)
+				prev.base = max(prev.base, bh)
 				continue
 			}
 		}
@@ -186,8 +202,8 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 					valley, best = y, rowInk[y]
 				}
 			}
-			rec(band{bd.top, valley, bd.pixels / 2, bd.x0, bd.x1})
-			rec(band{valley, bd.bottom, bd.pixels / 2, bd.x0, bd.x1})
+			rec(band{top: bd.top, bottom: valley, pixels: bd.pixels / 2, x0: bd.x0, x1: bd.x1, base: valley - bd.top})
+			rec(band{top: valley, bottom: bd.bottom, pixels: bd.pixels / 2, x0: bd.x0, x1: bd.x1, base: bd.bottom - valley})
 		}
 		for _, bd := range merged {
 			rec(bd)
