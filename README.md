@@ -250,7 +250,7 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
 **Native (past the border):**
 
 - `Read(ctx, img, *Options) (*Page, error)`. `Page{Bounds, DPI,
-  Language, Skew/SkewKnown, Quality, Regions, Graphics}`;
+  Language, Skew/SkewKnown, Quality, Diagnostics, Regions, Graphics}`;
   `Region{Kind (text/caption/header/footer/table/figure/music/formula), Box,
   Lines, Cells, Lang, Order}` is the primary shape, `Page.Lines()`
   flattens in reading order; `Cell{Box, Row, Column, Lines}` for
@@ -288,7 +288,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   points; blocking/sleeping there is the intended browser
   use),
   `Variables` (Tesseract passthrough for tracing parity; unknown
-  keys error — the baseline knows none).
+  keys error — the baseline knows none), `NoDeskew` (measure
+  skew, don't correct), `Diagnostics` / `Trace` (instrumentation,
+  below).
 - `ModelCode(tag)` — BCP 47 → traineddata code (`pt-BR`→`por`,
   `zh-Hans`→`chi_sim`, `he`→`heb`, `eo`→`epo`, …), honest not-ok
   for languages with no model (Tetum, Toki Pona), never a silent
@@ -298,6 +300,35 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   unknown, never faked). Cache keys should include it.
 - `Layout(ctx, img, opts)` — found line segments with ink
   boxes, columns split, no text claimed.
+- **Instrumentation** (`Options.Diagnostics` → `Page.Diagnostics`,
+  `Options.Trace func(TraceEvent)`, `cmd/tompouce -debug DIR`):
+  decoder mode/beam/dictionary, model identity, ink evidence
+  (paper/core/threshold/contrast, specks and spots removed,
+  local-threshold cells), layout bands with base vs merged
+  height and rejected ink with reasons (speck/dirt/solid/spot),
+  per-line Band/Crop/GapBefore/words/mean confidence/tensor
+  stats (geometry, black/white stretch, value range/mean/ink
+  fraction, timesteps), failed lines with errors, junk lines
+  marked suppressed, and timings (deskew/layout/recognise/total,
+  workers). Opt-in; the reading is identical with it on.
+  `Page.Quality` fills on every model read from the ink
+  evidence (contrast normalised; sharpness from mean edge
+  gradient). Trace events: read-start, deskew, layout,
+  band-rejected, line-recognised, line-failed, junk-suppressed,
+  read-done — serialised callbacks, possibly on a worker
+  goroutine. `-debug DIR` writes diagnostics.txt, trace.txt,
+  page.txt, page.hocr, overlay.png.
+- **Confidence semantics:** `Char.Confidence` is the peak
+  softmax probability of the winning label at the timestep(s)
+  that emitted the char; `Word.Confidence` is the arithmetic
+  mean of its chars' confidences. It is **not** Tesseract's
+  `x_wconf` statistic — hOCR renders the mean ×100 into
+  `x_wconf` because that is the slot hOCR has, but thresholds
+  tuned on Tesseract output do not transfer.
+- `Detect`/`DetectOrientation` are still stubs (orientation/
+  script/language detection not built; honest zero return).
+  Skew is not part of Detect: `Read` and `Layout` measure and
+  report it (`Page.Skew`/`Line.Skew`, deskew above).
 - `Detect(ctx, img)` — orientation/script/language before reading;
   `DetectOrientation` is its subset. Honest zero from the baseline.
 - Concurrency: one `OCR` is safe for concurrent calls (mutex

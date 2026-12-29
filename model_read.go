@@ -16,6 +16,7 @@ package tompouce
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"math"
@@ -23,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -111,7 +113,7 @@ func modelDirection(m *lstm.Model) Direction {
 	return DirectionLTR
 }
 
-func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, error) {
+func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, TensorDiagnostics, error) {
 	var chars []lstm.Char
 	var hyps []*lstm.Hypothesis
 	var tensor *lstm.Tensor
@@ -129,7 +131,7 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, tensorDiagnostics(tensor, m), err
 	}
 	// Timestep -> source x: one timestep is XScale scaled
 	// pixels; scaled / tensor.Scale is source pixels.
@@ -172,7 +174,57 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 			words[i].Alternatives = alts[i]
 		}
 	}
-	return words, nil
+	return words, tensorDiagnostics(tensor, m), nil
+}
+
+// tensorDiagnostics summarises a line tensor for
+// LineDiagnostics; zero when no tensor was built (the
+// line failed before feature extraction).
+func tensorDiagnostics(t *lstm.Tensor, m *lstm.Model) TensorDiagnostics {
+	if t == nil {
+		return TensorDiagnostics{}
+	}
+	d := TensorDiagnostics{
+		SourceWidth: t.SourceWidth, SourceHeight: t.SourceHeight,
+		Width: t.Width, Height: t.Height, Scale: t.Scale,
+		Black: t.Black, White: t.White, Contrast: t.Contrast,
+		Min: 127, Max: -127,
+	}
+	if m != nil && m.XScale > 0 {
+		d.Timesteps = t.Width / m.XScale
+	}
+	sum, ink := 0.0, 0
+	for _, v := range t.Data {
+		if int(v) < d.Min {
+			d.Min = int(v)
+		}
+		if int(v) > d.Max {
+			d.Max = int(v)
+		}
+		sum += float64(v)
+		if v < 0 {
+			ink++
+		}
+	}
+	if len(t.Data) > 0 {
+		d.Mean = sum / float64(len(t.Data))
+		d.InkFraction = float64(ink) / float64(len(t.Data))
+	}
+	return d
+}
+
+// modelDiagnostics is the ModelDiagnostics for a read.
+func (o *OCR) modelDiagnostics(m *lstm.Model, lang string) ModelDiagnostics {
+	d := ModelDiagnostics{
+		Language: lang, Version: m.Version,
+		CharsetSize: len(m.Unichars), InputHeight: m.InputHeight,
+		XScale: m.XScale, OutputClasses: m.CodeRange, RTL: m.RTL,
+	}
+	if o.TrainingData != nil {
+		sum := sha256.Sum256(o.TrainingData)
+		d.Hash = hex.EncodeToString(sum[:])
+	}
+	return d
 }
 
 // decodePlan is how one read decodes: CTC beam search with
@@ -196,6 +248,7 @@ type decodePlan struct {
 	nAlt    int
 	opts    lstm.BeamOptions
 	summary string // decoder description for Page.Warnings
+	diag    DecoderDiagnostics
 }
 
 func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
@@ -242,12 +295,21 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 	if nAlt > 0 {
 		hooks = append(hooks, fmt.Sprintf("alternatives top-%d", nAlt))
 	}
+	diag := DecoderDiagnostics{
+		DictionaryWords: dict.Len(), AutoDictionary: autoUsed,
+		Bias: bias != nil, Charset: charset != "", Blacklist: blacklist != "",
+		Alternatives: nAlt,
+	}
+	if opts != nil {
+		diag.LexiconWords = len(opts.Lexicon)
+	}
 	if width == 0 && len(hooks) == 0 {
 		summary := "CTC greedy decode"
 		if autoNote != "" {
 			summary += "; " + autoNote
 		}
-		return decodePlan{summary: summary}
+		diag.Mode, diag.Summary = "greedy", summary
+		return decodePlan{summary: summary, diag: diag}
 	}
 	if width == 0 {
 		width = 2 * (nAlt + 1)
@@ -286,8 +348,10 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 	}
 	if width <= 1 {
 		plan.summary = "CTC greedy decode (beam width 1)"
+		diag.Mode = "greedy"
 	} else {
 		plan.summary = fmt.Sprintf("CTC beam decode (width %d)", width)
+		diag.Mode = "beam"
 	}
 	if len(hooks) > 0 {
 		plan.summary += ", hooks applied: " + strings.Join(hooks, ", ")
@@ -295,6 +359,8 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 	if autoNote != "" {
 		plan.summary += "; " + autoNote
 	}
+	diag.BeamWidth, diag.Summary = width, plan.summary
+	plan.diag = diag
 	return plan
 }
 
@@ -429,23 +495,40 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	if o.TrainingData == nil {
 		return nil, false, nil
 	}
+	start := time.Now()
+	tr := newTracer(opts)
 	m, err := o.model()
 	if err != nil {
 		return nil, false, fmt.Errorf("tompouce: supplied TrainingData is not a runnable LSTM model: %w", err)
 	}
 	lang := o.modelLang(opts, m)
 	plan := o.decodePlan(opts, m, lang)
+	deskewStart := time.Now()
 	deskew := planDeskew(img, area, o.noDeskew(opts))
 	workImg, workArea := img, area
 	if deskew.applied {
 		workImg, workArea = deskew.shear(img)
 	}
-	words, err := recognizeWords(m, workImg, workArea, workArea, plan)
+	deskewDur := time.Since(deskewStart)
+	tr.emit(TraceEvent{Kind: "deskew", Stage: StagePreprocess, Message: deskew.warning(), Value: deskew.deg, Duration: deskewDur})
+	_, inkDiag := inkMapStats(workImg, workArea)
+	recStart := time.Now()
+	words, tensorDiag, err := recognizeWords(m, workImg, workArea, workArea, plan)
+	recDur := time.Since(recStart)
 	if err != nil {
+		tr.emit(TraceEvent{Kind: "line-failed", Stage: StageRecognise, Message: err.Error(), Box: area, Duration: recDur})
 		return nil, false, err
 	}
 	deskew.mapWords(words)
 	opts.recogniseDone(1, 1)
+	meanConf := 0.0
+	for _, w := range words {
+		meanConf += w.Confidence
+	}
+	if len(words) > 0 {
+		meanConf /= float64(len(words))
+	}
+	tr.emit(TraceEvent{Kind: "line-recognised", Stage: StageRecognise, Box: area, Value: meanConf, Count: len(words), Duration: recDur})
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + ", single line",
 	}
@@ -466,6 +549,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 		DPI:      opts.dpi(),
 		Language: lang,
 		Warnings: warnings,
+		Quality:  qualityFromInk(inkDiag),
 		Regions: []Region{{
 			Kind:  RegionText,
 			Box:   area,
@@ -475,6 +559,19 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	}
 	if deskew.known {
 		page.Skew, page.SkewKnown = deskew.deg, true
+	}
+	if opts.diagnosticsWanted() {
+		page.Diagnostics = &Diagnostics{
+			Decoder: plan.diag,
+			Model:   o.modelDiagnostics(m, lang),
+			Ink:     inkDiag,
+			Layout:  LayoutDiagnostics{Segments: 1},
+			Timings: Timings{Total: time.Since(start), Deskew: deskewDur, Recognise: recDur, Workers: 1, Lines: 1},
+			Lines: []LineDiagnostics{{
+				Index: 0, Box: area, Band: area, Crop: area,
+				Words: len(words), MeanConfidence: meanConf, Tensor: tensorDiag,
+			}},
+		}
 	}
 	return page, true, nil
 }
@@ -490,19 +587,32 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	if o.TrainingData == nil {
 		return nil, false, nil
 	}
+	start := time.Now()
+	tr := newTracer(opts)
 	m, err := o.model()
 	if err != nil {
 		return nil, false, fmt.Errorf("tompouce: supplied TrainingData is not a runnable LSTM model: %w", err)
 	}
 	lang := o.modelLang(opts, m)
 	plan := o.decodePlan(opts, m, lang)
+	deskewStart := time.Now()
 	deskew := planDeskew(img, area, o.noDeskew(opts))
 	workImg, workArea := img, area
 	if deskew.applied {
 		workImg, workArea = deskew.shear(img)
 	}
-	found := findLines(workImg, workArea)
+	deskewDur := time.Since(deskewStart)
+	tr.emit(TraceEvent{Kind: "deskew", Stage: StagePreprocess, Message: deskew.warning(), Value: deskew.deg, Duration: deskewDur})
+	layoutStart := time.Now()
+	found, layoutDiag, inkDiag := findLinesDiag(workImg, workArea, opts.diagnosticsWanted())
+	layoutDur := time.Since(layoutStart)
+	tr.emit(TraceEvent{Kind: "layout", Stage: StageLayout, Message: "line segments found (work-image coordinates under deskew)", Count: len(found), Duration: layoutDur})
+	for _, rj := range layoutDiag.Rejected {
+		tr.emit(TraceEvent{Kind: "band-rejected", Stage: StageLayout, Message: rj.Reason, Box: rj.Box, Count: rj.Pixels})
+	}
 	lines := make([]Line, len(found))
+	lineDiags := make([]LineDiagnostics, len(found))
+	lineErrs := make([]error, len(found))
 	failed := 0
 	// Line segments are independent and the model is read-only
 	// after load (weights dequantized in LoadModel), so
@@ -528,6 +638,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	// the reporting, never a worker — workers deposit their
 	// completion and move on, so nothing leaks.
 	done := make(chan bool, len(found)) // per line: failed?
+	recStart := time.Now()
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
@@ -539,15 +650,35 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 				padX, padY := max(2, h/3), max(4, 4*h/7)
 				crop := image.Rect(fl.Box.Min.X-padX, fl.Box.Min.Y-padY,
 					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(workArea)
-				words, err := recognizeWords(m, workImg, crop, fl.Box, plan)
+				lineStart := time.Now()
+				words, tensorDiag, err := recognizeWords(m, workImg, crop, fl.Box, plan)
 				if err != nil {
 					words = nil
+					lineErrs[i] = err
+					tr.emit(TraceEvent{Kind: "line-failed", Stage: StageRecognise, Message: err.Error(), Box: fl.Box, Duration: time.Since(lineStart)})
+				} else {
+					meanConf := 0.0
+					for _, wd := range words {
+						meanConf += wd.Confidence
+					}
+					if len(words) > 0 {
+						meanConf /= float64(len(words))
+					}
+					tr.emit(TraceEvent{Kind: "line-recognised", Stage: StageRecognise, Box: fl.Box, Value: meanConf, Count: len(words), Duration: time.Since(lineStart)})
 				}
 				lines[i] = Line{
 					Box:       fl.Box,
 					Direction: modelDirection(m),
 					Lang:      lang,
 					Words:     words,
+				}
+				lineDiags[i] = LineDiagnostics{
+					Index: i, Box: fl.Box, Band: fl.Band, Crop: crop,
+					GapBefore: fl.GapBefore, Words: len(words),
+					Tensor: tensorDiag, Failed: err != nil,
+				}
+				if err != nil {
+					lineDiags[i].Error = err.Error()
 				}
 				done <- err != nil
 			}
@@ -574,6 +705,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		opts.recogniseDone(n, len(found))
 	}
 	wg.Wait()
+	recDur := time.Since(recStart)
 	// Map evidence back to original page coordinates and
 	// stamp per-line local skew.
 	for i := range lines {
@@ -581,10 +713,26 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		lines[i].Box = deskew.mapBox(lines[i].Box)
 		found[i].Box = deskew.mapBox(found[i].Box)
 		found[i].Band = deskew.mapBox(found[i].Band)
+		lineDiags[i].Box = lines[i].Box
+		lineDiags[i].Band = found[i].Band
+		lineDiags[i].Crop = deskew.mapBox(lineDiags[i].Crop)
+		if len(lines[i].Words) > 0 {
+			conf := 0.0
+			for _, wd := range lines[i].Words {
+				conf += wd.Confidence
+			}
+			lineDiags[i].MeanConfidence = conf / float64(len(lines[i].Words))
+		}
 		if deskew.known {
 			cy := float64(lines[i].Box.Min.Y+lines[i].Box.Max.Y) / 2
 			lines[i].Skew, lines[i].SkewKnown = deskew.degAt(cy), true
 		}
+	}
+	for i := range layoutDiag.Bands {
+		layoutDiag.Bands[i].Box = deskew.mapBox(layoutDiag.Bands[i].Box)
+	}
+	for i := range layoutDiag.Rejected {
+		layoutDiag.Rejected[i].Box = deskew.mapBox(layoutDiag.Rejected[i].Box)
 	}
 	// Junk-line suppression: dirt segments that survived
 	// layout recognise as a punctuation fragment or two at
@@ -609,6 +757,8 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 			}
 			if len(ln.Words) == 0 || (alpha <= 2 && conf/float64(len(ln.Words)) < 0.5) {
 				suppressed++
+				lineDiags[i].Suppressed = true
+				tr.emit(TraceEvent{Kind: "junk-suppressed", Stage: StageRecognise, Box: ln.Box, Count: len(ln.Words)})
 				continue
 			}
 			kf = append(kf, found[i])
@@ -616,6 +766,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		}
 		found, lines = kf, kl
 	}
+	layoutDiag.Suppressed = suppressed
 	warnings := []string{
 		"real LSTM engine, " + plan.summary + "; layout is ink-projection line finding with column split at wide gaps (adaptive ink threshold, projection-variance deskew, tables/graphics not classified)",
 	}
@@ -636,10 +787,31 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 		DPI:      opts.dpi(),
 		Language: lang,
 		Warnings: warnings,
+		Quality:  qualityFromInk(inkDiag),
 		Regions:  groupRegions(found, lines, lang),
 	}
 	if deskew.known {
 		page.Skew, page.SkewKnown = deskew.deg, true
+	}
+	if opts.diagnosticsWanted() {
+		diag := &Diagnostics{
+			Decoder: plan.diag,
+			Model:   o.modelDiagnostics(m, lang),
+			Ink:     inkDiag,
+			Layout:  layoutDiag,
+			Timings: Timings{
+				Total: time.Since(start), Deskew: deskewDur,
+				Layout: layoutDur, Recognise: recDur,
+				Workers: workers, Lines: len(lineDiags),
+			},
+			Lines: lineDiags,
+		}
+		for i, err := range lineErrs {
+			if err != nil {
+				diag.Failed = append(diag.Failed, LineFailure{Box: lineDiags[i].Box, Err: err})
+			}
+		}
+		page.Diagnostics = diag
 	}
 	return page, true, nil
 }

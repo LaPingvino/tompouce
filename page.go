@@ -72,8 +72,16 @@ type Page struct {
 	// page stay distinct.
 	Skew      float64
 	SkewKnown bool
-	// Quality is scan-quality evidence; zero fields are unmeasured.
+	// Quality is scan-quality evidence; zero fields are
+	// unmeasured. The model engine fills it from ink
+	// evidence on every read (contrast normalised, sharpness
+	// from mean gradient); template/baseline paths leave it
+	// zero unless diagnostics measured the ink.
 	Quality Quality
+	// Diagnostics is the read's instrumentation record,
+	// filled only when Options.Diagnostics or Options.Trace
+	// was set; nil otherwise. See diagnostics.go.
+	Diagnostics *Diagnostics
 	// Regions are the page's regions in reading order (see
 	// Region.Order). This is the primary shape; Lines flattens it.
 	// OutputForm is the primary rendering this page was read
@@ -277,9 +285,12 @@ type Word struct {
 	// Box is the word's bounding box in page pixels.
 	Box image.Rectangle
 	// Confidence is the engine's confidence, 0..1 (not hOCR's
-	// 0..100). 0 means no confidence is claimed. Note that
-	// InQuire's hOCR reader currently drops x_wconf entirely;
-	// this field is how the structured API stops losing it.
+	// 0..100): the arithmetic mean of the word's chars'
+	// peak softmax probabilities. It is NOT Tesseract's
+	// x_wconf statistic — hOCR renders this mean x100 into
+	// x_wconf because that is the slot hOCR has, but a
+	// threshold tuned on Tesseract output does not transfer.
+	// 0 means no confidence is claimed.
 	Confidence float64
 	// Alternatives are other readings of this word, best first.
 	// Nil means the engine did not compute alternatives; empty but
@@ -321,7 +332,9 @@ type Char struct {
 	ScriptText    string
 	// Box is the character's bounding box in page pixels.
 	Box image.Rectangle
-	// Confidence is 0..1; 0 means no confidence is claimed.
+	// Confidence is 0..1: the peak softmax probability of
+	// the winning label at the timestep(s) that emitted
+	// this char. 0 means no confidence is claimed.
 	Confidence float64
 	// Alternatives are other readings, best first; nil means the
 	// engine did not compute them, empty non-nil means none found.

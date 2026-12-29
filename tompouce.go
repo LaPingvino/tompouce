@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/LaPingvino/tompouce/internal/lstm"
 )
@@ -18,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.11.1-mergechain"
+const Version = "0.12.0-diagnostics"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -310,6 +311,22 @@ type Options struct {
 	// NoDeskew opts this read out of skew correction (see
 	// OCR.NoDeskew). Skew is still measured and reported.
 	NoDeskew bool
+	// Diagnostics fills Page.Diagnostics with the read's
+	// instrumentation record (decoder, model, ink, layout
+	// bands/rejected ink, per-line tensor stats, failures,
+	// timings). It does not change the reading. See
+	// diagnostics.go, including the confidence semantics
+	// (mean char peak softmax, not Tesseract x_wconf).
+	Diagnostics bool
+	// Trace, if set, receives instrumentation events as
+	// they happen (deskew, layout, per-line recognised/
+	// failed, junk suppressed). Setting Trace also fills
+	// Page.Diagnostics. Callbacks are serialised — never
+	// concurrent with themselves — but may run on a line
+	// worker goroutine; same rules as Progress: no
+	// re-entry into the same OCR, no panic. Blocking in
+	// Trace stalls that worker.
+	Trace func(TraceEvent)
 	// Lexicon is the document's known vocabulary — names, terms,
 	// glossary — biasing decoding towards these words. It is
 	// sugar over Dictionary: lexicon words layer over the
@@ -511,6 +528,9 @@ type Orientation struct {
 func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	readStart := time.Now()
+	tr := newTracer(opts)
+	tr.emit(TraceEvent{Kind: "read-start", Stage: StagePreprocess})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -532,7 +552,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			page.Warnings = append(page.Warnings, w)
 		}
 		opts.recogniseDone(1, 1)
-		return page, nil
+		return o.finishPage(page, opts, img, area, "template", readStart, tr), nil
 	}
 	// Sitelen routing with no profile supplied: tok-notLatn is
 	// the union recogniser over all sitelen systems, explicit
@@ -562,7 +582,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 				page.Warnings = append(page.Warnings, w)
 			}
 			opts.recogniseDone(1, 1)
-			return page, nil
+			return o.finishPage(page, opts, img, area, "template", readStart, tr), nil
 		}
 		// Latin tok: fall through, honestly unread by sitelen.
 	}
@@ -576,7 +596,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 			page.Warnings = append(page.Warnings, w)
 		}
 		opts.recogniseDone(1, 1)
-		return page, nil
+		return o.finishPage(page, opts, img, area, "template", readStart, tr), nil
 	}
 	// With a model: a line-shaped area (or an explicit
 	// single-line/word segmentation) reads as one line;
@@ -600,7 +620,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	if ok {
 		// StageRecognise already reported per line segment
 		// by the model path (model_read.go).
-		return page, nil
+		return o.finishPage(page, opts, img, area, "", readStart, tr), nil
 	}
 	box, ink := inkBoxIn(img, area)
 	if !ink {
@@ -661,7 +681,47 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 		}},
 	}
 	opts.recogniseDone(1, 1)
-	return page, nil
+	return o.finishPage(page, opts, img, area, "baseline", readStart, tr), nil
+}
+
+// finishPage closes a read: emits read-done, and when
+// diagnostics were asked for and the path did not fill
+// them (template/baseline), fills a minimal record —
+// decoder mode, ink evidence over the read area, quality,
+// per-line boxes/word counts, total time. The model path
+// fills the full record itself; finishPage only traces.
+func (o *OCR) finishPage(page *Page, opts *Options, img image.Image, area image.Rectangle, mode string, start time.Time, tr *tracer) *Page {
+	if opts.diagnosticsWanted() && page.Diagnostics == nil {
+		_, inkDiag := inkMapStats(img, area)
+		if page.Quality == (Quality{}) {
+			page.Quality = qualityFromInk(inkDiag)
+		}
+		diag := &Diagnostics{
+			Decoder: DecoderDiagnostics{Mode: mode},
+			Model:   ModelDiagnostics{Language: page.Language},
+			Ink:     inkDiag,
+			Timings: Timings{Total: time.Since(start), Workers: 1, Lines: len(page.Lines())},
+		}
+		for i, ln := range page.Lines() {
+			conf := 0.0
+			for _, w := range ln.Words {
+				conf += w.Confidence
+			}
+			if len(ln.Words) > 0 {
+				conf /= float64(len(ln.Words))
+			}
+			diag.Lines = append(diag.Lines, LineDiagnostics{
+				Index: i, Box: ln.Box, Band: ln.Box, Crop: ln.Box,
+				Words: len(ln.Words), MeanConfidence: conf,
+			})
+		}
+		page.Diagnostics = diag
+	}
+	tr.emit(TraceEvent{
+		Kind: "read-done", Stage: StageRecognise,
+		Count: len(page.Words()), Duration: time.Since(start),
+	})
+	return page
 }
 
 // sitelenPackFor picks the bundled sitelen pack a read's
@@ -746,9 +806,11 @@ func (o *OCR) Layout(ctx context.Context, img image.Image, opts *Options) ([]Lin
 // caller can choose a model before reading. The intended flow is
 // detect, choose model(s) — language model if known, script model
 // as fallback (ResolveModel) — then read, possibly different models
-// per region on a mixed page. The baseline computes
+// per region on a mixed page. Still a stub: it computes
 // none of it and returns the honest zero: 0 degrees, script and
-// language "", confidence 0.
+// language "", confidence 0. Skew is separate and real: Read
+// and Layout measure it (Page.Skew/Line.Skew, deskew.go) —
+// Detect's Degrees is quarter-turn orientation, not skew.
 func (o *OCR) Detect(ctx context.Context, img image.Image) (Detection, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

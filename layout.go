@@ -51,17 +51,33 @@ import (
 type layoutLine struct {
 	Box  image.Rectangle
 	Band image.Rectangle
+	// BandIndex is the kept band this segment came from
+	// (diagnostics), GapBefore the pixels between the
+	// previous band's bottom and this band's top (from the
+	// area top for the first band).
+	BandIndex int
+	GapBefore int
 }
 
 // findLines returns the line segments inside area, in reading
 // order. Blank area: nil.
 func findLines(img image.Image, area image.Rectangle) []layoutLine {
+	lines, _, _ := findLinesDiag(img, area, false)
+	return lines
+}
+
+// findLinesDiag is findLines with instrumentation: layout
+// and ink diagnostics when wantDiag, zero values otherwise.
+// Diagnostics boxes are in img coordinates (the work image
+// under deskew; callers map back).
+func findLinesDiag(img image.Image, area image.Rectangle, wantDiag bool) ([]layoutLine, LayoutDiagnostics, InkDiagnostics) {
 	b := area.Intersect(img.Bounds())
 	if b.Empty() {
-		return nil
+		return nil, LayoutDiagnostics{}, InkDiagnostics{}
 	}
 	w, h := b.Dx(), b.Dy()
-	ink := inkMap(img, b)
+	ink, inkDiag := inkMapStats(img, b)
+	var diag LayoutDiagnostics
 	rowInk := make([]int, h)
 	rowMin, rowMax := make([]int, h), make([]int, h)
 	for y := 0; y < h; y++ {
@@ -129,8 +145,18 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 	// between lines, not a dot band: a real dot band carries
 	// a dot per dotted letter).
 	var merged []band
+	reject := func(bd band, reason string) {
+		if wantDiag {
+			diag.Rejected = append(diag.Rejected, RejectedInk{
+				Box:    image.Rect(b.Min.X+bd.x0, b.Min.Y+bd.top, b.Min.X+bd.x1+1, b.Min.Y+bd.bottom),
+				Pixels: bd.pixels,
+				Reason: reason,
+			})
+		}
+	}
 	for i, bd := range bands {
 		if bd.pixels < 3 {
+			reject(bd, "speck-band")
 			continue
 		}
 		if typical > 0 && bd.bottom-bd.top <= typical/3 &&
@@ -146,6 +172,7 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 				}
 			}
 			if !overlaps {
+				reject(bd, "dirt-band")
 				continue
 			}
 		}
@@ -211,8 +238,11 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		merged = split
 	}
 
+	if wantDiag {
+		diag.TypicalBandHeight = typical
+	}
 	var lines []layoutLine
-	for _, bd := range merged {
+	for bi, bd := range merged {
 		height := bd.bottom - bd.top
 		colInk := make([]bool, w)
 		for y := bd.top; y < bd.bottom; y++ {
@@ -237,6 +267,11 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 			// thresholding — not a text line. Text lines
 			// are mostly paper inside their box.
 			if box.Dx() > w/2 && inkDensity(ink, w, box) > 0.85 {
+				if wantDiag {
+					diag.Rejected = append(diag.Rejected, RejectedInk{
+						Box: box.Add(b.Min), Reason: "solid-band",
+					})
+				}
 				segStart = -1
 				return
 			}
@@ -245,12 +280,23 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 			// split off by the column gap. A punctuation-only
 			// segment keeps full line height and survives.
 			if typical > 0 && box.Dy()*3 < typical && box.Dx() < typical*3/2 {
+				if wantDiag {
+					diag.Rejected = append(diag.Rejected, RejectedInk{
+						Box: box.Add(b.Min), Reason: "spot-segment",
+					})
+				}
 				segStart = -1
 				return
 			}
+			gapBefore := bd.top
+			if bi > 0 {
+				gapBefore = bd.top - merged[bi-1].bottom
+			}
 			lines = append(lines, layoutLine{
-				Box:  box.Add(b.Min),
-				Band: image.Rect(b.Min.X, b.Min.Y+bd.top, b.Max.X, b.Min.Y+bd.bottom),
+				Box:       box.Add(b.Min),
+				Band:      image.Rect(b.Min.X, b.Min.Y+bd.top, b.Max.X, b.Min.Y+bd.bottom),
+				BandIndex: bi,
+				GapBefore: gapBefore,
 			})
 			segStart = -1
 		}
@@ -274,7 +320,30 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 		}
 		return lines[i].Box.Min.X < lines[j].Box.Min.X
 	})
-	return lines
+	if wantDiag {
+		diag.Segments = len(lines)
+		for bi, bd := range merged {
+			segs := 0
+			for _, ln := range lines {
+				if ln.BandIndex == bi {
+					segs++
+				}
+			}
+			diag.Bands = append(diag.Bands, BandDiagnostics{
+				Box:        image.Rect(b.Min.X, b.Min.Y+bd.top, b.Max.X, b.Min.Y+bd.bottom),
+				BaseHeight: bd.base,
+				Height:     bd.bottom - bd.top,
+				Pixels:     bd.pixels,
+				Segments:   segs,
+			})
+		}
+		return lines, diag, inkDiag
+	}
+	// Ink evidence is always returned: Page.Quality fills
+	// from it on every read, diagnostics or not. The
+	// computation already happened; only band/rejected
+	// recording is opt-in.
+	return lines, LayoutDiagnostics{}, inkDiag
 }
 
 // inkDensity is the ink fraction inside box (box in
@@ -367,6 +436,12 @@ func groupRegions(found []layoutLine, lines []Line, lang string) []Region {
 // (scanner dust) are removed: real glyph parts, punctuation
 // dots included, touch a neighbour.
 func inkMap(img image.Image, b image.Rectangle) []bool {
+	ink, _ := inkMapStats(img, b)
+	return ink
+}
+
+// inkMapStats is inkMap plus its evidence (InkDiagnostics).
+func inkMapStats(img image.Image, b image.Rectangle) ([]bool, InkDiagnostics) {
 	w, h := b.Dx(), b.Dy()
 	lum := make([]uint8, w*h)
 	var hist [256]int
@@ -390,6 +465,30 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 	}
 	paper, core := pct(0.5), pct(0.001)
 	ink := make([]bool, w*h)
+	diag := InkDiagnostics{Paper: paper, Core: core, Contrast: paper - core}
+	{
+		grad, edgeSum := 0.0, 0.0
+		edgeN := 0
+		for y := 0; y < h; y++ {
+			for x := 1; x < w; x++ {
+				d := int(lum[y*w+x]) - int(lum[y*w+x-1])
+				if d < 0 {
+					d = -d
+				}
+				grad += float64(d)
+				if d >= 16 {
+					edgeSum += float64(d)
+					edgeN++
+				}
+			}
+		}
+		if w > 1 && h > 0 {
+			diag.GradientMean = grad / float64(h*(w-1))
+		}
+		if edgeN > 0 {
+			diag.EdgeGradient = edgeSum / float64(edgeN)
+		}
+	}
 	// No global blank return: a page faint in one region and
 	// dark-papered in another has global paper/core from
 	// different regions and contrast under 40, while its
@@ -400,6 +499,7 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 	if core < 100 && globalThr > 128 {
 		globalThr = 128
 	}
+	diag.Threshold = globalThr
 	// Local threshold grid. Cell size tracks area size so a
 	// cell holds a few text lines at any scan resolution.
 	cell := max(64, min(w, h)/6)
@@ -408,6 +508,8 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 	}
 	cols := (w + cell - 1) / cell
 	rows := (h + cell - 1) / cell
+	diag.CellSize, diag.Cells = cell, cols*rows
+	diag.ThresholdMin, diag.ThresholdMax = 255, 0
 	cellThr := make([]float64, cols*rows)
 	for cy := 0; cy < rows; cy++ {
 		for cx := 0; cx < cols; cx++ {
@@ -447,6 +549,7 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 				paperDiff = -paperDiff
 			}
 			if otsu, eta, sep, ok := otsuThreshold(chist); ok && eta >= 0.6 && sep >= 40 && paperDiff >= 25 {
+				diag.LocalCells++
 				thr = otsu
 				if thr > 128 && core < 100 {
 					// Dark-core page: cap like the global
@@ -463,6 +566,8 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 				}
 			}
 			cellThr[cy*cols+cx] = thr
+			diag.ThresholdMin = math.Min(diag.ThresholdMin, thr)
+			diag.ThresholdMax = math.Max(diag.ThresholdMax, thr)
 		}
 	}
 	// Nearest-cell threshold: bilinear interpolation across
@@ -481,7 +586,12 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 			ink[y*w+x] = float64(lum[y*w+x]) < cellThr[cy*cols+cx]
 		}
 	}
-	removeSpots(ink, w, h)
+	for _, v := range ink {
+		if v {
+			diag.InkPixelsRaw++
+		}
+	}
+	diag.SpotComponents, diag.SpotPixels = removeSpots(ink, w, h)
 	// Drop isolated specks.
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -503,10 +613,19 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 			}
 			if !near {
 				ink[y*w+x] = false
+				diag.SpecksRemoved++
 			}
 		}
 	}
-	return ink
+	for _, v := range ink {
+		if v {
+			diag.InkPixels++
+		}
+	}
+	if w*h > 0 {
+		diag.InkFraction = float64(diag.InkPixels) / float64(w*h)
+	}
+	return ink, diag
 }
 
 // otsuThreshold is the Otsu split of a luminance histogram:
@@ -612,7 +731,8 @@ func lumRGBA(r, g, bl, a uint32) uint8 {
 // small in both dimensions, so a thin rule or scratch
 // survives to be classified, not silently eaten. Braille
 // dots (~1.5mm) are far above the limit at scan resolutions.
-func removeSpots(ink []bool, w, h int) {
+// removeSpots returns how many components and pixels it dropped.
+func removeSpots(ink []bool, w, h int) (components, pixels int) {
 	limit := max(2, w*h/400000)
 	seen := make([]bool, w*h)
 	var stack []int
@@ -653,9 +773,12 @@ func removeSpots(ink []bool, w, h int) {
 			side++
 		}
 		if len(comp) <= limit && maxX-minX+1 <= 2*side && maxY-minY+1 <= 2*side {
+			components++
+			pixels += len(comp)
 			for _, j := range comp {
 				ink[j] = false
 			}
 		}
 	}
+	return components, pixels
 }
