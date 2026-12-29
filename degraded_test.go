@@ -44,6 +44,7 @@ func TestDegradedPages(t *testing.T) {
 	}{
 		{"clean", cloneGrey(src), 0.97, 0.03},
 		{"specks0.1pct", specks(src), 0.80, 0.10},
+		{"spots-clusters", spots(src), 0.79, 0.13},
 		{"lowcontrast-ink175", remap(src, 175, 255), 0.94, 0.06},
 		{"greypaper140", remap(src, 0, 140), 0.94, 0.06},
 		{"blur3x3x2", blur(src), 0.80, 0.10},
@@ -151,6 +152,26 @@ func specks(src *image.Gray) *image.Gray {
 	for i := range out.Pix {
 		if rng.Float64() < 0.001 {
 			out.Pix[i] = 0
+		}
+	}
+	return out
+}
+
+// spots: clustered dirt, 2-4px squares scattered over the
+// page including between lines — spotty paper, not single
+// pixel dust. Clusters between lines used to chain band
+// merges and fuse whole pages (real scan, 2026-12-29).
+func spots(src *image.Gray) *image.Gray {
+	out := cloneGrey(src)
+	b := src.Bounds()
+	rng := rand.New(rand.NewSource(11))
+	for i := 0; i < 250; i++ {
+		x, y := rng.Intn(b.Dx()-4), rng.Intn(b.Dy()-4)
+		s := 2 + rng.Intn(2)
+		for dy := 0; dy < s; dy++ {
+			for dx := 0; dx < s; dx++ {
+				out.SetGray(x+dx, y+dy, color.Gray{0})
+			}
 		}
 	}
 	return out

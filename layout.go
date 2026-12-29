@@ -60,41 +60,102 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 	w, h := b.Dx(), b.Dy()
 	ink := inkMap(img, b)
 	rowInk := make([]int, h)
+	rowMin, rowMax := make([]int, h), make([]int, h)
 	for y := 0; y < h; y++ {
+		rowMin[y] = w
 		for x := 0; x < w; x++ {
 			if ink[y*w+x] {
 				rowInk[y]++
+				rowMin[y] = min(rowMin[y], x)
+				rowMax[y] = max(rowMax[y], x)
 			}
 		}
 	}
-	type band struct{ top, bottom, pixels int } // bottom exclusive
+	type band struct{ top, bottom, pixels, x0, x1 int } // bottom exclusive
 	var bands []band
 	for y := 0; y < h; {
 		if rowInk[y] == 0 {
 			y++
 			continue
 		}
-		top, pixels := y, 0
+		top, pixels, x0, x1 := y, 0, w, 0
 		for y < h && rowInk[y] > 0 {
 			pixels += rowInk[y]
+			x0 = min(x0, rowMin[y])
+			x1 = max(x1, rowMax[y])
 			y++
 		}
-		bands = append(bands, band{top, y, pixels})
+		bands = append(bands, band{top, y, pixels, x0, x1})
+	}
+	// Typical text-band height: median over ink-heavy bands.
+	// It caps dot merges and identifies speck bands below.
+	typical := 0
+	{
+		// Pixel-weighted median: spot bands are numerous but
+		// carry almost no ink, text bands carry nearly all.
+		type hp struct{ h, pix int }
+		var hs []hp
+		total := 0
+		for _, bd := range bands {
+			if bd.pixels > (bd.bottom-bd.top)*4 {
+				hs = append(hs, hp{bd.bottom - bd.top, bd.pixels})
+				total += bd.pixels
+			}
+		}
+		sort.Slice(hs, func(i, j int) bool { return hs[i].h < hs[j].h })
+		cum := 0
+		for _, e := range hs {
+			cum += e.pix
+			if cum >= total/2 {
+				typical = e.h
+				break
+			}
+		}
 	}
 	// Merge bands split only by a dot/accent gap; drop specks
-	// (a band of under 3 ink pixels is noise, not a line).
+	// (a band of under 3 ink pixels is noise, not a line, and
+	// a short band with very little ink is spotty-paper dirt
+	// between lines, not a dot band: a real dot band carries
+	// a dot per dotted letter).
 	var merged []band
-	for _, bd := range bands {
+	for i, bd := range bands {
 		if bd.pixels < 3 {
 			continue
+		}
+		if typical > 0 && bd.bottom-bd.top <= typical/3 &&
+			bd.pixels < typical*typical/16 {
+			// A dot/accent band sits over its glyphs: its
+			// x-range overlaps the neighbouring text band.
+			// Dirt usually does not.
+			overlaps := false
+			for _, j := range []int{i - 1, i + 1} {
+				if j >= 0 && j < len(bands) &&
+					bd.x0 <= bands[j].x1 && bands[j].x0 <= bd.x1 {
+					overlaps = true
+				}
+			}
+			if !overlaps {
+				continue
+			}
 		}
 		if n := len(merged); n > 0 {
 			prev := &merged[n-1]
 			gap := bd.top - prev.bottom
 			ph, bh := prev.bottom-prev.top, bd.bottom-bd.top
-			if gap <= max(1, max(ph, bh)/4) && min(ph, bh)*2 <= max(ph, bh) {
+			// Anti-chain: a dot/accent merge grows the band by
+			// at most half the taller height. Without this, a
+			// spotty scan's speck bands between lines chain:
+			// each merge makes prev taller, until a whole text
+			// band counts as the "small" band and the page
+			// fuses into one segment (real 300dpi scan,
+			// 2026-12-29: 3137px line, 3 words a page).
+			if gap <= max(1, max(ph, bh)/4) && min(ph, bh)*2 <= max(ph, bh) &&
+				bd.bottom-prev.top <= max(ph, bh)*3/2 &&
+				(typical == 0 || bd.bottom-prev.top <= typical*7/4) {
 				prev.bottom = bd.bottom
 				prev.pixels += bd.pixels
+				prev.x0 = min(prev.x0, bd.x0)
+				prev.x1 = max(prev.x1, bd.x1)
 				continue
 			}
 		}
@@ -121,6 +182,14 @@ func findLines(img image.Image, area image.Rectangle) []layoutLine {
 				return
 			}
 			box := segmentBox(ink, w, bd.top, bd.bottom, segStart, lastInk+1)
+			// Spot segment: far shorter than a text line and
+			// narrow — margin dirt or a spot inside the band,
+			// split off by the column gap. A punctuation-only
+			// segment keeps full line height and survives.
+			if typical > 0 && box.Dy()*3 < typical && box.Dx() < typical*3/2 {
+				segStart = -1
+				return
+			}
 			lines = append(lines, layoutLine{
 				Box:  box.Add(b.Min),
 				Band: image.Rect(b.Min.X, b.Min.Y+bd.top, b.Max.X, b.Min.Y+bd.bottom),
@@ -236,6 +305,7 @@ func inkMap(img image.Image, b image.Rectangle) []bool {
 	for i, v := range lum {
 		ink[i] = int(v) < thr
 	}
+	removeSpots(ink, w, h)
 	// Drop isolated specks.
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -303,4 +373,63 @@ func lumRGBA(r, g, bl, a uint32) uint8 {
 		l = 0xffff
 	}
 	return uint8(l >> 8)
+}
+
+// removeSpots drops small connected ink components: dirty,
+// spotty paper (and JBIG2 artefacts) put clusters of a few
+// pixels between text lines, where projection layout reads
+// them as dot bands and junk lines. The area limit scales
+// with page area, so it tracks scan resolution for a given
+// physical page: ~21px on a 300dpi A4/Letter scan, where
+// measured spots run 1-20px and punctuation components
+// 21-50px (real scan, 2026-12-29). A component must also be
+// small in both dimensions, so a thin rule or scratch
+// survives to be classified, not silently eaten. Braille
+// dots (~1.5mm) are far above the limit at scan resolutions.
+func removeSpots(ink []bool, w, h int) {
+	limit := max(2, w*h/400000)
+	seen := make([]bool, w*h)
+	var stack []int
+	var comp []int
+	for i, v := range ink {
+		if !v || seen[i] {
+			continue
+		}
+		comp = comp[:0]
+		stack = append(stack[:0], i)
+		seen[i] = true
+		minX, maxX, minY, maxY := w, 0, h, 0
+		for len(stack) > 0 {
+			j := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			comp = append(comp, j)
+			x, y := j%w, j/w
+			minX, maxX = min(minX, x), max(maxX, x)
+			minY, maxY = min(minY, y), max(maxY, y)
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					nx, ny := x+dx, y+dy
+					if nx < 0 || ny < 0 || nx >= w || ny >= h {
+						continue
+					}
+					k := ny*w + nx
+					if ink[k] && !seen[k] {
+						seen[k] = true
+						stack = append(stack, k)
+					}
+				}
+			}
+		}
+		// Small in area and in both dimensions (a spot, not a
+		// rule): 2*sqrt(limit) bounds each side generously.
+		side := 2
+		for side*side < limit {
+			side++
+		}
+		if len(comp) <= limit && maxX-minX+1 <= 2*side && maxY-minY+1 <= 2*side {
+			for _, j := range comp {
+				ink[j] = false
+			}
+		}
+	}
 }
