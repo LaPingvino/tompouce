@@ -36,11 +36,20 @@ split at wide gaps (scene numbers and dual dialogue become
 their own segments), each segment recognised in page
 coordinates, lines grouped into regions at paragraph gaps. A
 line-shaped area (or `Options.Region` crop) reads as one line.
-Decoding is greedy by default (alternatives nil, computed
-none); asking for `Alternatives`, a `BeamWidth` above 1, or
-any scoring hook (`Bias`, `Dictionary`/`Lexicon`, `Charset`,
-`Blacklist`) engages CTC prefix beam search with the hooks
-composed in log space — image evidence + `Bias(prefix, next)`
+Decoding is CTC prefix beam search with the model's own
+system-DAWG dictionary by default (auto-dictionary, since
+0.10.0: extracted once per reader and cached by model hash,
+named in `Page.Warnings`; measured on a dirty real scan it
+was the single biggest quality win, dictionary hit rate
+0.800 greedy → 0.837, at roughly twice the greedy page time
+on this VM — `Options.NoAutoDictionary` / `OCR.NoAutoDictionary`
+opts out to greedy, a supplied `Dictionary` overrides auto,
+an explicitly empty `Options.Dictionary` disables dictionary
+decoding for that read, and a model with no system DAWG
+reads greedy gracefully). Alternatives are nil unless asked;
+asking for `Alternatives`, a `BeamWidth` above 1, or any
+scoring hook (`Bias`, `Dictionary`/`Lexicon`, `Charset`,
+`Blacklist`) composes in the same beam, hooks in log space — image evidence + `Bias(prefix, next)`
 per rune + dictionary bonus at word completion — and
 `Word.Alternatives` carries the top-n readings per word with
 beam score mass. Hooks are never silently ignored by the
@@ -80,7 +89,8 @@ page) against the ocrwasm oracle's own transcript
 | engine | word P | word R | word F1 | CER | hOCR structure |
 |---|---|---|---|---|---|
 | oracle (ocrwasm, Tesseract 5.3.0) vs itself | 1.000 | 1.000 | 1.000 (51/51) | 0.000 | valid, 12 lines |
-| tompouce layout + eng + greedy | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
+| tompouce layout + eng + greedy (opt-out) | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
+| tompouce layout + eng + auto-dictionary (default) | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
 | tompouce layout + eng + beam (`Alternatives: 3`) | 0.944 | 1.000 | 0.971 (51/51) | 0.023 | valid, 17 lines |
 | tompouce nonsense baseline (no model) | 0.000 | 0.000 | 0.000 (0/51) | 0.981 | valid, 1 line |
 
@@ -89,8 +99,9 @@ asserts structure passes and the score stays at or above the recorded
 floor. The floor may only rise: each tracing slice raises it to its
 new measured value in the same change. `TestBeamRatchet` holds the
 beam path to the same floor; measured identical (F1 0.971,
-CER 0.023) — the fixture is clean enough that greedy and beam
-agree, and the default read stays greedy.
+CER 0.023) — the fixture is clean enough that greedy, beam
+and the auto-dictionary default all agree here. Where they
+differ is dirty paper: below.
 
 Degraded pages (2026-12-29): the fixture page with variants
 generated in code (`degraded_test.go`, fixed seeds, no binary
@@ -105,18 +116,21 @@ dropped as scanner dust:
 | variant | before | after (F1 / CER) |
 |---|---|---|
 | clean | 0.971 | 0.971 / 0.023 |
-| specks, 0.1% black pixels | 0.085 | 0.865 / 0.046 |
-| spot clusters (dirty paper) | page-fusing | 0.879 / 0.058 |
+| specks, 0.1% black pixels | 0.085 | 0.865 / 0.042 |
+| spot clusters (dirty paper) | page-fusing | 0.897 / 0.054 |
 | low contrast, ink 175 on 255 | 0.000 | 0.971 / 0.023 |
 | grey paper, ink 0 on 140 | 0.914 | 0.971 / 0.023 |
-| blur, 3x3 box twice | 0.200 | 0.857 / 0.050 |
-| Gaussian noise sigma 15 / 30 | — | 0.971 / 0.933 |
-| skew 1° / 2° (limit, uncorrected) | — | 0.820 / 0.375 |
+| blur, 3x3 box twice | 0.200 | 0.854 / 0.050 |
+| Gaussian noise sigma 15 / 30 | — | 0.981 / 0.942 |
+| skew 1° / 2° (limit, uncorrected) | — | 0.925 / 0.451 |
 | tight crop, glyphs at border / +2px | — | 0.952 / 0.971 |
 
-`TestDegradedPages` pins floors under the after values; skew
-is the standing limit — 1° already merges line bands, 2°
-reads barely a third of the words.
+After values are the auto-dictionary default read (greedy
+measured a little lower on spots/noise/skew: 0.879, 0.971/
+0.933, 0.820/0.375 — the dictionary rescues words the layout
+still mangles). `TestDegradedPages` pins floors under the
+after values; skew is the standing limit — 1° already merges
+line bands, 2° reads under half the words. Deskew is next.
 
 Beam measured on rendered lines (2026-12-29, eng model,
 DejaVu/Liberation/Lato, degraded size/contrast/noise/blur):
@@ -141,11 +155,18 @@ charset restricts the alphabet, it is not a dictionary.
 Speed (2026-12-29, fixture page + eng, this VM: 4 vCPU
 visible, ~1.5 CPU quota, so wall times are quota-bound and
 user time is the steadier number). Profile first: cold and
-warm reads cost the same — model parse is milliseconds and
-dictionary extraction is **not** on the load path (it is
-explicit `ModelDictionary`, ~2.8s for eng's 338,080 words,
-benchmarked so it stays that way; only `-inspect` and
-callers who ask pay it). The read itself was 87% `matVec`,
+warm greedy reads cost the same — model parse is
+milliseconds. Dictionary extraction joined the first-read
+path with the auto-dictionary default, so it was made cheap
+enough to be there: DAWG walk over a shared byte buffer plus
+a sort-and-dedupe uniform build took eng's 338,080 words
+from ~2.0s/201MB to ~0.5s/76MB, cached per reader after
+that; override and opt-out reads never pay it. The
+auto-dictionary page itself measures ~1.8s warm against
+~0.95s greedy on this quota-bound VM (beam prefix strings
+are the allocation bulk) — roughly twice the greedy time
+for the dirty-scan quality above; `NoAutoDictionary` is the
+speed side of the trade. The read itself was 87% `matVec`,
 60% of all CPU in `Matrix.Weight` re-deriving
 `int8 * scale` with bounds checks per multiply, plus an
 allocation per gate per timestep and ~10⁶ interface-boxing
@@ -164,8 +185,9 @@ RGBA/NRGBA/Gray replicating `RGBA()` arithmetic exactly.
 |---|---|---|
 | CLI cold page, wall median of 7 | 2.39s | 0.71s |
 | CLI cold page, user median of 7 | 1.63s | 0.64s |
-| `BenchmarkReadPageWarm` | 2.99s/op, 109MB, 1,220,207 allocs | 0.90s/op, 47MB, 5,593 allocs |
-| `BenchmarkReadPageCold` | 3.41s/op | 0.79s/op |
+| `BenchmarkReadPageWarmGreedy` (opt-out) | 2.99s/op, 109MB, 1,220,207 allocs | ~0.95s/op, 49MB, 5,631 allocs |
+| `BenchmarkReadPageWarm` (auto-dictionary default) | — | ~1.8s/op, 240MB, 2,625,504 allocs |
+| `BenchmarkModelDictionary` (first read only, cached) | ~2.0s/op, 201MB | ~0.5s/op, 76MB |
 
 Accuracy unchanged exactly: ratchet F1 0.971 / CER 0.023,
 oracle lines 10/12 exact (CER 0.076), fixture hOCR
@@ -235,7 +257,9 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   `Segment` (typed segmentation modes), `Bias` (grammar hook:
   log-space bonus per candidate rune) composing with
   `Dictionary` (merged weighted word list, below; bonus at
-  word completion, `BonusIn`/`WeightedBonus` by language) and
+  word completion, `BonusIn`/`WeightedBonus` by language;
+  supplied dictionary overrides the auto-dictionary default,
+  `NoAutoDictionary` opts out to greedy) and
   `Lexicon` (document vocabulary layered over it) during beam
   decoding, `Progress` (preprocess/layout once; recognise per line
   segment as each completes, `(linesDone, linesTotal)` on the
@@ -381,11 +405,13 @@ one), `Add`/`Merge` (layer a document lexicon over a base),
 spellings + flate), and `ParseWordList` for plain word lists
 with optional frequencies and hunspell `.dic` basics (count
 header, `/flags` stripped, no affix expansion). `OCR.Dictionary`
-/ `Options.Dictionary` wire it in, `Options.Lexicon` layers
-over it at boosted weight, and `Bias` composes per-rune on
-top; the model engine decodes with it in beam search, the
-baseline names the dictionary in `Page.Warnings` and claims
-no effect.
+/ `Options.Dictionary` wire a supplied one in (overriding
+the auto-dictionary default, which extracts exactly this
+from the model's DAWG when none is supplied),
+`Options.Lexicon` layers over it at boosted weight, and
+`Bias` composes per-rune on top; the model engine decodes
+with it in beam search, the baseline names a supplied
+dictionary in `Page.Warnings` and claims no effect.
 
 Measured extract-and-rebuild (eng, `TestModelDictionarySizes`
 logs it every run):
@@ -626,8 +652,11 @@ ratchet floor in the same change:
    with `Alternatives` (top-n per word, beam score mass),
    `Bias`, `Lexicon`/`Dictionary` (bonus at word completion,
    by language) and `Charset`/`Blacklist` emission
-   restriction live in the model engine. Default read stays
-   greedy; hooks engage beam and are named in `Warnings`.
+   restriction live in the model engine. Since 0.10.0 the
+   default read is beam + the model's own dictionary
+   (auto-dictionary, cached extraction, `NoAutoDictionary`
+   opt-out to greedy); hooks compose in the beam and are
+   named in `Warnings`, auto-dictionary included.
    Measured above: fixture ratchet identical under beam,
    97/240 hard rendered lines improved over greedy (11
    worse), Ido dictionary and Toki Pona charset demos exact.

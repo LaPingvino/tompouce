@@ -77,11 +77,41 @@ type DictEntry struct {
 // BuildDictionary is an unweighted dictionary from words.
 // Duplicates and empty strings are dropped.
 func BuildDictionary(words []string) *Dictionary {
-	entries := make([]DictEntry, 0, len(words))
+	// Fast uniform build, not BuildWeightedDictionary: the
+	// auto-dictionary extracts a model's whole system DAWG
+	// (eng: 338,080 words) on first read, and the weighted
+	// builder's per-word map cost ~2s and 200MB there. Sort,
+	// dedupe, and share one weights map across entries —
+	// entry weight maps are never mutated after a build
+	// (Merge/Add/Prune build new dictionaries; mergeSmall
+	// clones the maps it touches), so sharing is safe.
+	clean := make([]string, 0, len(words))
 	for _, w := range words {
-		entries = append(entries, DictEntry{Word: w, Weight: 1})
+		if w = strings.TrimSpace(w); w != "" {
+			clean = append(clean, w)
+		}
 	}
-	return BuildWeightedDictionary(entries)
+	sort.Strings(clean)
+	d := &Dictionary{
+		langTotals: map[string]float64{},
+		langCounts: map[string]int{},
+		langMin:    map[string]float64{},
+	}
+	shared := map[string]float64{"": 1}
+	for i, w := range clean {
+		if i > 0 && w == clean[i-1] {
+			continue
+		}
+		d.entries = append(d.entries, dictWord{word: w, weights: shared, total: 1})
+	}
+	if n := len(d.entries); n > 0 {
+		d.total = float64(n)
+		d.minWeight = 1
+		d.langTotals[""] = float64(n)
+		d.langCounts[""] = n
+		d.langMin[""] = 1
+	}
+	return d
 }
 
 // BuildWeightedDictionary is a dictionary from weighted
@@ -465,7 +495,86 @@ func (d *Dictionary) Merge(other *Dictionary) *Dictionary {
 	if other == nil {
 		return d
 	}
+	// A document lexicon over the auto-dictionary is a handful
+	// of words over 338k: rebuilding through Entries +
+	// BuildWeightedDictionary would cost seconds per read.
+	// Merge is symmetric (weights sum), so layer the small
+	// side into a copy of the large side either way round.
+	if len(other.entries) <= 1024 {
+		return d.mergeSmall(other)
+	}
+	if len(d.entries) <= 1024 {
+		return other.mergeSmall(d)
+	}
 	return BuildWeightedDictionary(append(d.Entries(), other.Entries()...))
+}
+
+// mergeSmall is Merge with a small other: copy d's entries,
+// insert or boost other's words in place, clone only the
+// weight maps touched (entries may share one map after
+// BuildDictionary), recompute the aggregates. d is unchanged.
+func (d *Dictionary) mergeSmall(other *Dictionary) *Dictionary {
+	out := &Dictionary{
+		entries:    make([]dictWord, len(d.entries), len(d.entries)+len(other.entries)),
+		total:      d.total,
+		langTotals: make(map[string]float64, len(d.langTotals)),
+		langCounts: make(map[string]int, len(d.langCounts)),
+		langMin:    map[string]float64{},
+	}
+	copy(out.entries, d.entries)
+	for lang, v := range d.langTotals {
+		out.langTotals[lang] = v
+	}
+	for lang, v := range d.langCounts {
+		out.langCounts[lang] = v
+	}
+	for _, e := range other.entries {
+		i := sort.Search(len(out.entries), func(i int) bool { return out.entries[i].word >= e.word })
+		if i < len(out.entries) && out.entries[i].word == e.word {
+			weights := make(map[string]float64, len(out.entries[i].weights)+len(e.weights))
+			for lang, w := range out.entries[i].weights {
+				weights[lang] = w
+			}
+			for lang, w := range e.weights {
+				if _, seen := weights[lang]; !seen {
+					out.langCounts[lang]++
+				}
+				weights[lang] += w
+				out.langTotals[lang] += w
+				out.total += w
+			}
+			out.entries[i].weights = weights
+			out.entries[i].total += e.total
+			continue
+		}
+		weights := make(map[string]float64, len(e.weights))
+		for lang, w := range e.weights {
+			weights[lang] = w
+			out.langCounts[lang]++
+			out.langTotals[lang] += w
+			out.total += w
+		}
+		out.entries = append(out.entries, dictWord{})
+		copy(out.entries[i+1:], out.entries[i:])
+		out.entries[i] = dictWord{word: e.word, weights: weights, total: e.total}
+	}
+	for _, e := range out.entries {
+		if out.minWeight == 0 || e.total < out.minWeight {
+			out.minWeight = e.total
+		}
+		for lang, w := range e.weights {
+			if cur, ok := out.langMin[lang]; !ok || w < cur {
+				out.langMin[lang] = w
+			}
+		}
+	}
+	for lang := range out.langTotals {
+		if lang != "" {
+			out.languages = append(out.languages, lang)
+		}
+	}
+	sort.Strings(out.languages)
+	return out
 }
 
 // PruneOptions selects what Prune keeps. Zero values keep
@@ -1068,18 +1177,37 @@ func (p LanguagePack) Options() *Options {
 	}
 }
 
-// dictionaryFor is the effective dictionary for a read:
-// Options.Dictionary over OCR.Dictionary (per-read wins, not
-// merge — a caller who sets one means that one), with
-// Options.Lexicon layered over it at boosted weight. Lexicon
-// alone, with no dictionary, is a small dictionary of its own.
+// dictionaryFor is the effective dictionary for a read with
+// no auto-dictionary in play (the baseline/template paths,
+// which name a supplied dictionary honestly and claim no
+// effect). The model engine uses dictionaryForAuto.
 func (o *OCR) dictionaryFor(opts *Options) *Dictionary {
+	dict, _ := o.dictionaryForAuto(opts, nil)
+	return dict
+}
+
+// dictionaryForAuto is the effective dictionary for a model
+// read, and whether the auto-dictionary is the base:
+// Options.Dictionary over OCR.Dictionary over auto (per-read
+// wins, not merge — a caller who sets one means that one; an
+// explicitly empty Options.Dictionary means none), with
+// Options.Lexicon layered over the base at boosted weight.
+// Lexicon alone, with no dictionary, is a small dictionary of
+// its own. auto is nil when the caller opted out or the model
+// carries no system DAWG; the caller (decodePlan) only
+// extracts it when it could actually be used.
+func (o *OCR) dictionaryForAuto(opts *Options, auto *Dictionary) (dict *Dictionary, autoUsed bool) {
 	base := o.Dictionary
-	if opts != nil && opts.Dictionary != nil {
+	switch {
+	case opts != nil && opts.Dictionary != nil:
 		base = opts.Dictionary
+	case base != nil:
+		// Reader-supplied dictionary wins over auto.
+	case auto != nil:
+		base, autoUsed = auto, true
 	}
 	if opts == nil || len(opts.Lexicon) == 0 {
-		return base
+		return base, autoUsed
 	}
 	// Lexicon boost: ten times the average dictionary weight,
 	// so a document word beats a merely-present dictionary
@@ -1093,7 +1221,7 @@ func (o *OCR) dictionaryFor(opts *Options) *Dictionary {
 	for _, w := range opts.Lexicon {
 		entries = append(entries, DictEntry{Word: w, Weight: boost})
 	}
-	return base.Merge(BuildWeightedDictionary(entries))
+	return base.Merge(BuildWeightedDictionary(entries)), autoUsed
 }
 
 // dictionaryWarning names the effective dictionary in a read's

@@ -2,7 +2,7 @@ package tompouce
 
 // Beam decoding through the public API on the eng fixture:
 // alternatives evidence, charset restriction, dictionary flip,
-// and the page ratchet under beam (must not regress greedy's
+// and the page ratchet under beam (must not regress the
 // F1 0.971 / CER 0.023).
 
 import (
@@ -153,9 +153,9 @@ func TestBeamRatchet(t *testing.T) {
 		t.Errorf("hOCR structure broken: %s", r)
 	}
 	if r.F1 < 0.97 {
-		t.Errorf("beam word F1 %.3f below greedy ratchet floor 0.97", r.F1)
+		t.Errorf("beam word F1 %.3f below ratchet floor 0.97", r.F1)
 	}
 	if r.CER > 0.03 {
-		t.Errorf("beam CER %.3f above greedy ratchet ceiling 0.03", r.CER)
+		t.Errorf("beam CER %.3f above ratchet ceiling 0.03", r.CER)
 	}
 }

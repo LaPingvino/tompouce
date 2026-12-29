@@ -259,7 +259,8 @@ func TestContextAndConcurrency(t *testing.T) {
 // truth: the ratchet measures distance to the engine being traced.
 func TestRatchet(t *testing.T) {
 	const (
-		// Layout + eng + greedy, measured 2026-12-28: all 51
+		// Layout + eng, measured 2026-12-28 greedy and
+		// 2026-12-29 auto-dictionary beam (identical here): all 51
 		// oracle words matched, 54 got (three scene numbers
 		// the oracle dropped), 17 segment lines vs oracle 12.
 		baselineF1  = 0.97
@@ -299,7 +300,7 @@ func TestRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := score.HOCR(string(expected), hocr, img.Bounds())
-	t.Logf("tompouce layout+eng+greedy vs oracle transcript: %s", r)
+	t.Logf("tompouce layout+eng+auto-dictionary vs oracle transcript: %s", r)
 	if !r.Structure.Valid() {
 		t.Errorf("hOCR structure broken: %s", r)
 	}

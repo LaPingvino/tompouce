@@ -53,14 +53,15 @@ func TestReadModelRegionLine(t *testing.T) {
 			t.Errorf("word %q has no chars", w.Text)
 		}
 		if w.Alternatives != nil {
-			t.Errorf("word %q alternatives %v, want nil (greedy)", w.Text, w.Alternatives)
+			t.Errorf("word %q alternatives %v, want nil (none requested)", w.Text, w.Alternatives)
 		}
 		if !w.Box.In(img.Bounds()) {
 			t.Errorf("word %q box %v outside page", w.Text, w.Box)
 		}
 	}
-	if !strings.Contains(strings.Join(page.Warnings, " "), "greedy") {
-		t.Errorf("warnings %v do not name greedy decode", page.Warnings)
+	if joined := strings.Join(page.Warnings, " "); !strings.Contains(joined, "beam") ||
+		!strings.Contains(joined, "auto-dictionary") {
+		t.Errorf("warnings %v do not name beam + auto-dictionary decode", page.Warnings)
 	}
 	if h := page.HOCR(); !strings.Contains(h, "biscuit") {
 		t.Errorf("hOCR does not carry the reading:\n%s", h)

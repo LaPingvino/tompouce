@@ -2,11 +2,12 @@ package tompouce
 
 // Page-read benchmarks on the fixture page + eng model, the
 // numbers the README speed section quotes. Warm reuses one
-// OCR (model parsed and dequantized once, cached); Cold
-// builds a fresh OCR per read, so it includes model parse +
-// dequantize. Neither extracts the model dictionary: that is
-// ModelDictionary, benchmarked separately because it is
-// deliberately not on the load path.
+// OCR (model parsed/dequantized and auto-dictionary
+// extracted once, cached) and reads with the default
+// auto-dictionary beam decode; WarmGreedy is the
+// NoAutoDictionary opt-out, the speed side of the trade.
+// Cold builds a fresh OCR per read, so it includes model
+// parse + dequantize + dictionary extraction.
 
 import (
 	"context"
@@ -49,6 +50,23 @@ func BenchmarkReadPageWarm(b *testing.B) {
 	}
 }
 
+// BenchmarkReadPageWarmGreedy is the opt-out read: same warm
+// reader shape, NoAutoDictionary, CTC greedy.
+func BenchmarkReadPageWarmGreedy(b *testing.B) {
+	data, img := benchFixture(b)
+	ocr := &OCR{Language: "eng", TrainingData: data, NoAutoDictionary: true}
+	if _, err := ocr.Read(context.Background(), img, nil); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ocr.Read(context.Background(), img, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkReadPageCold(b *testing.B) {
 	data, img := benchFixture(b)
 	b.ReportAllocs()
@@ -61,10 +79,10 @@ func BenchmarkReadPageCold(b *testing.B) {
 	}
 }
 
-// BenchmarkModelDictionary is the DAWG extraction cost a read
-// does NOT pay: dictionary bias uses a caller-supplied
-// Dictionary, extracted explicitly (and cacheable by the
-// caller), never implicitly on model load.
+// BenchmarkModelDictionary is the DAWG extraction cost the
+// first auto-dictionary read pays once per reader (cached by
+// model hash after that); override and opt-out reads never
+// pay it.
 func BenchmarkModelDictionary(b *testing.B) {
 	data, _ := benchFixture(b)
 	b.ReportAllocs()

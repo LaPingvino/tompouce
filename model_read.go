@@ -2,9 +2,12 @@ package tompouce
 
 // The real-engine read path: a supplied LSTM traineddata model
 // reads lines through feature extraction, the forward pass and
-// CTC decoding (internal/lstm): greedy by default, prefix beam
-// search when alternatives or scoring hooks (Bias, Dictionary/
-// Lexicon, Charset, Blacklist) are supplied — see decodePlan.
+// CTC decoding (internal/lstm): prefix beam search with the
+// model's own system-DAWG dictionary by default
+// (auto-dictionary, cached per model; NoAutoDictionary opts
+// out to greedy), alternatives and scoring hooks (Bias,
+// Dictionary/Lexicon, Charset, Blacklist) composing in the
+// same beam — see decodePlan.
 // One line when the caller crops one (Options.Region, or a
 // line-shaped whole image); a full page goes through layout
 // (layout.go) — found line segments, columns split, each
@@ -24,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LaPingvino/tompouce/internal/lstm"
+	"github.com/LaPingvino/tompouce/internal/traineddata"
 )
 
 // lineShaped is the single-line heuristic for a whole-image or
@@ -46,6 +50,37 @@ func (o *OCR) model() (*lstm.Model, error) {
 	}
 	o.cachedModel, o.cachedHash = m, sum
 	return m, nil
+}
+
+// autoDictionary is the model's own system-DAWG dictionary,
+// extracted once per model per reader and cached by content
+// hash (the walk is the expensive part; eng is 338,080
+// words). A model with no system DAWG gives nil, no note —
+// greedy is then simply the decode. A DAWG that is present
+// but unreadable gives nil plus a note for Page.Warnings:
+// the dictionary is an optimisation over a runnable model,
+// never a reason to fail the read. Caller holds o.mu.
+func (o *OCR) autoDictionary() (*Dictionary, string) {
+	if o.TrainingData == nil {
+		return nil, ""
+	}
+	sum := sha256.Sum256(o.TrainingData)
+	if o.cachedDictTried && o.cachedDictHash == sum {
+		return o.cachedDict, o.cachedDictNote
+	}
+	var dict *Dictionary
+	note := ""
+	if f, err := traineddata.Parse(o.TrainingData); err == nil &&
+		(f.Has(traineddata.LSTMSystemDawg) || f.Has(traineddata.SystemDawg)) {
+		if d, err := ModelDictionary(o.TrainingData); err == nil && d.Len() > 0 {
+			dict = d
+		} else if err != nil {
+			note = "model dictionary present but unreadable, decoding without it: " + err.Error()
+		}
+	}
+	o.cachedDict, o.cachedDictHash = dict, sum
+	o.cachedDictTried, o.cachedDictNote = true, note
+	return dict, note
 }
 
 func (o *OCR) modelLang(opts *Options, m *lstm.Model) string {
@@ -140,16 +175,21 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 	return words, nil
 }
 
-// decodePlan is how one read decodes: greedy (the default,
-// ratchet-identical) or CTC beam search with the scoring
-// hooks composed. Beam engages when the caller asks for
-// alternatives, sets a beam width above 1, or supplies any
-// hook (Bias, Dictionary/Lexicon, Charset, Blacklist) —
-// hooks are never silently ignored by the model engine.
-// BeamWidth 1 with hooks is constrained greedy: hooks as
-// per-step argmax adjustments. Width otherwise derives from
-// Alternatives: max(16, 2*(Alternatives+1)), capped at 64,
-// so top-n word alternatives have beam mass to come from.
+// decodePlan is how one read decodes: CTC beam search with
+// the model's own dictionary by default (auto-dictionary,
+// extracted once and cached; a supplied Dictionary overrides
+// it, NoAutoDictionary or an explicitly empty Dictionary
+// opts out), greedy when no dictionary is in effect and no
+// other hook asks for beam. Beam also engages when the
+// caller asks for alternatives, sets a beam width above 1,
+// or supplies any hook (Bias, Dictionary/Lexicon, Charset,
+// Blacklist) — hooks are never silently ignored by the model
+// engine, and Page.Warnings names what was applied,
+// auto-dictionary included. BeamWidth 1 with hooks is
+// constrained greedy: hooks as per-step argmax adjustments.
+// Width otherwise derives from Alternatives:
+// max(16, 2*(Alternatives+1)), capped at 64, so top-n word
+// alternatives have beam mass to come from.
 type decodePlan struct {
 	beam    bool
 	width   int
@@ -159,7 +199,18 @@ type decodePlan struct {
 }
 
 func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
-	dict := o.dictionaryFor(opts)
+	// Extract the auto-dictionary only when it could be the
+	// base: no supplied dictionary (reader or per-read) and
+	// no opt-out. Override and opt-out reads never pay the
+	// DAWG walk.
+	var auto *Dictionary
+	autoNote := ""
+	supplied := o.Dictionary != nil || (opts != nil && opts.Dictionary != nil)
+	optedOut := o.NoAutoDictionary || (opts != nil && opts.NoAutoDictionary)
+	if !supplied && !optedOut {
+		auto, autoNote = o.autoDictionary()
+	}
+	dict, autoUsed := o.dictionaryForAuto(opts, auto)
 	var charset, blacklist string
 	var bias Bias
 	nAlt, width := 0, 0
@@ -168,8 +219,16 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 		nAlt, width = opts.Alternatives, opts.BeamWidth
 	}
 	var hooks []string
-	if dict.Len() > 0 {
+	if autoUsed && auto.Len() > 0 {
+		hooks = append(hooks, fmt.Sprintf("auto-dictionary (%d words from model dawg)", auto.Len()))
+	} else if dict.Len() > 0 && (opts == nil || len(opts.Lexicon) == 0) {
 		hooks = append(hooks, fmt.Sprintf("dictionary (%d words)", dict.Len()))
+	}
+	if opts != nil && len(opts.Lexicon) > 0 {
+		hooks = append(hooks, fmt.Sprintf("lexicon (%d words)", len(opts.Lexicon)))
+		if !autoUsed && dict.Len() > len(opts.Lexicon) {
+			hooks = append(hooks, fmt.Sprintf("dictionary (%d words)", dict.Len()))
+		}
 	}
 	if bias != nil {
 		hooks = append(hooks, "bias")
@@ -184,7 +243,11 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 		hooks = append(hooks, fmt.Sprintf("alternatives top-%d", nAlt))
 	}
 	if width == 0 && len(hooks) == 0 {
-		return decodePlan{summary: "CTC greedy decode"}
+		summary := "CTC greedy decode"
+		if autoNote != "" {
+			summary += "; " + autoNote
+		}
+		return decodePlan{summary: summary}
 	}
 	if width == 0 {
 		width = 2 * (nAlt + 1)
@@ -228,6 +291,9 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string) decodePlan {
 	}
 	if len(hooks) > 0 {
 		plan.summary += ", hooks applied: " + strings.Join(hooks, ", ")
+	}
+	if autoNote != "" {
+		plan.summary += "; " + autoNote
 	}
 	return plan
 }

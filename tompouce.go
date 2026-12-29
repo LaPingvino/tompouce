@@ -18,7 +18,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.9.4-junklines"
+const Version = "0.10.0-autodict"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -59,9 +59,12 @@ type OCR struct {
 	Language string
 	// TrainingData is the model's .traineddata. Nil will mean the
 	// built-in English model once one is embedded. When set and
-	// parseable as an LSTM model, Read runs it with CTC greedy
-	// decoding: on a single line for a line-shaped area, over
-	// layout-found line segments (columns split) for a page.
+	// parseable as an LSTM model, Read runs it: on a single line
+	// for a line-shaped area, over layout-found line segments
+	// (columns split) for a page. Decoding is beam search with
+	// the model's own system-DAWG dictionary by default (see
+	// NoAutoDictionary); greedy when no dictionary is in effect
+	// and no other hook asks for beam.
 	TrainingData []byte
 	// Fallbacks is manual fallback configuration: BCP 47 tag
 	// (lower-case) to the plan to use for a language with no
@@ -82,12 +85,36 @@ type OCR struct {
 	// and a charset restriction, most of a language model.
 	// Options.Dictionary overrides it per read;
 	// Options.Lexicon layers over whichever is in effect.
+	// When neither is supplied, the model's own system-DAWG
+	// dictionary is extracted automatically and used instead
+	// (auto-dictionary, the default since 0.10.0: measured on
+	// a dirty real scan it is the single biggest quality win,
+	// at roughly 1.6x the greedy decode time; extraction is
+	// cached per model, see NoAutoDictionary to opt out).
 	Dictionary *Dictionary
+	// NoAutoDictionary opts this reader out of the automatic
+	// model dictionary: with no Dictionary supplied either,
+	// decoding falls back to greedy (unless another hook
+	// engages beam). An explicitly supplied Dictionary —
+	// here or per read — is unaffected; an explicitly empty
+	// Options.Dictionary (BuildDictionary(nil)) disables
+	// dictionary decoding for that read entirely.
+	// Options.NoAutoDictionary opts out per read.
+	NoAutoDictionary bool
 
 	mu sync.Mutex
 
 	cachedModel *lstm.Model
 	cachedHash  [32]byte
+	// Auto-dictionary cache, keyed by the same content hash:
+	// extraction walks the whole system DAWG, so it happens
+	// once per model per reader, never per read.
+	// cachedDictTried distinguishes "no dictionary in this
+	// model" (cached nil) from "not extracted yet".
+	cachedDict      *Dictionary
+	cachedDictHash  [32]byte
+	cachedDictTried bool
+	cachedDictNote  string
 }
 
 // New is a reader with the built-in (eventually English) model.
@@ -201,14 +228,16 @@ func (s Stage) String() string {
 type Bias func(prefix string, next rune) float64
 
 // Options tunes one Read. The zero value is the default read:
-// with a model, CTC greedy decoding, alternatives nil. Asking
-// for Alternatives, a BeamWidth above 1, or any scoring hook
-// (Bias, Dictionary/Lexicon, Charset, Blacklist) engages CTC
-// beam search in the model engine; hooks are never silently
-// ignored there. Hint-like options are accepted by the nonsense
-// baseline and ignored, honestly: it computes none of what they
-// ask for. Variables are exact configuration and are rejected
-// while unknown.
+// with a model, CTC beam decoding with the model's own
+// system-DAWG dictionary (auto-dictionary; NoAutoDictionary
+// opts out, back to greedy), alternatives nil unless asked.
+// Asking for Alternatives, a BeamWidth above 1, or any scoring
+// hook (Bias, Dictionary/Lexicon, Charset, Blacklist) also
+// engages CTC beam search in the model engine; hooks are never
+// silently ignored there. Hint-like options are accepted by
+// the nonsense baseline and ignored, honestly: it computes
+// none of what they ask for. Variables are exact configuration
+// and are rejected while unknown.
 type Options struct {
 	// DPI is the image's resolution in pixels per inch, 0 if unknown.
 	DPI float64
@@ -234,10 +263,11 @@ type Options struct {
 	// BeamWidth is set.
 	Alternatives int
 	// BeamWidth is the CTC beam width: 0 derives it (greedy
-	// when no alternatives or hooks are requested, else
-	// max(16, 2*(Alternatives+1)) capped at 64), 1 is greedy
-	// with hooks as per-step argmax adjustments, >1 is beam
-	// search even with no hooks.
+	// when no dictionary is in effect and no alternatives or
+	// hooks are requested, else max(16, 2*(Alternatives+1))
+	// capped at 64), 1 is greedy with hooks as per-step
+	// argmax adjustments, >1 is beam search even with no
+	// hooks.
 	BeamWidth int
 	// Charset whitelists runes the decoder may emit; "" is the
 	// model's own set. A unichar with any rune outside the set
@@ -253,14 +283,25 @@ type Options struct {
 	// Engages beam decoding.
 	Bias Bias
 	// Dictionary is the word list for this read, overriding
-	// OCR.Dictionary. Composition during beam decoding: path
-	// score = image evidence + dictionary bonus at word
-	// completion (BonusIn for one language, WeightedBonus for
-	// several, Bonus when no language is known; headword
-	// variants tried, edge punctuation stripped) + Bias(prefix,
-	// next) per rune. The baseline names it in Page.Warnings
-	// and claims no effect.
+	// OCR.Dictionary and the automatic model dictionary.
+	// Composition during beam decoding: path score = image
+	// evidence + dictionary bonus at word completion (BonusIn
+	// for one language, WeightedBonus for several, Bonus when
+	// no language is known; headword variants tried, edge
+	// punctuation stripped) + Bias(prefix, next) per rune.
+	// An explicitly empty dictionary (BuildDictionary(nil),
+	// non-nil) disables dictionary decoding for this read —
+	// greedy, unless another hook engages beam. The baseline
+	// names a supplied dictionary in Page.Warnings and claims
+	// no effect.
 	Dictionary *Dictionary
+	// NoAutoDictionary opts this read out of the automatic
+	// model dictionary (see OCR.NoAutoDictionary): with no
+	// Dictionary supplied, decoding is greedy unless another
+	// hook engages beam. A supplied Dictionary still wins;
+	// Lexicon still layers over whatever is in effect (with
+	// no base dictionary, the lexicon alone is the word list).
+	NoAutoDictionary bool
 	// Lexicon is the document's known vocabulary — names, terms,
 	// glossary — biasing decoding towards these words. It is
 	// sugar over Dictionary: lexicon words layer over the
@@ -453,8 +494,9 @@ type Orientation struct {
 // line-shaped area as one line, a page through layout (found
 // line segments, columns split at wide gaps, regions at
 // paragraph gaps) — words, char boxes, softmax confidences;
-// greedy by default (alternatives nil), beam search with
-// word alternatives when Options asks (see Options). Without
+// beam search with the model's own dictionary by default
+// (alternatives nil unless asked), greedy on opt-out (see
+// Options.NoAutoDictionary). Without
 // a model the nonsense baseline finds the ink bounding box,
 // puts one word —
 // "tompouce", confidence 0 — over it, and says so in Warnings.

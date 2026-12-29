@@ -26,6 +26,12 @@ import (
 // to the border read 0.952; 2px of paper margin restores
 // 0.971. Floors sit under the measured values; they may only
 // rise.
+//
+// Auto-dictionary default (2026-12-29, same variants, default
+// read = beam + model dictionary): spots 0.897, noise15
+// 0.981, noise30 0.942, skew1 0.925, skew2 0.451, blur 0.854,
+// rest unchanged — the dictionary rescues words the layout
+// still mangles. Floors raised to sit under those values.
 func TestDegradedPages(t *testing.T) {
 	eng, err := os.ReadFile("testdata/eng.traineddata")
 	if err != nil {
@@ -44,14 +50,14 @@ func TestDegradedPages(t *testing.T) {
 	}{
 		{"clean", cloneGrey(src), 0.97, 0.03},
 		{"specks0.1pct", specks(src), 0.80, 0.10},
-		{"spots-clusters", spots(src), 0.87, 0.06},
+		{"spots-clusters", spots(src), 0.88, 0.06},
 		{"lowcontrast-ink175", remap(src, 175, 255), 0.94, 0.06},
 		{"greypaper140", remap(src, 0, 140), 0.94, 0.06},
 		{"blur3x3x2", blur(src), 0.80, 0.10},
 		{"noise15", noise(src, 15), 0.94, 0.06},
-		{"noise30", noise(src, 30), 0.88, 0.08},
-		{"skew1deg-limit", skew(src, 1), 0.75, 0.20},
-		{"skew2deg-limit", skew(src, 2), 0.30, 0.65},
+		{"noise30", noise(src, 30), 0.90, 0.08},
+		{"skew1deg-limit", skew(src, 1), 0.88, 0.20},
+		{"skew2deg-limit", skew(src, 2), 0.42, 0.65},
 		{"tightcrop-limit", tightCrop(src, 0), 0.90, 0.08},
 		{"tightcrop2px-limit", tightCrop(src, 2), 0.94, 0.06},
 	}

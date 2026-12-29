@@ -144,45 +144,49 @@ func (d *Dawg) Words(unichars []Unichar) ([]string, error) {
 	}
 	const maxDepth = 128
 	const maxWords = 4 << 20
-	var out []string
-	type frame struct {
-		node   int
-		prefix string
-		depth  int
-	}
-	// Iterative DFS. Children are pushed in reverse so words
-	// come out in edge order.
-	stack := []frame{{0, "", 0}}
-	for len(stack) > 0 {
-		f := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if f.depth > maxDepth {
-			return nil, fmt.Errorf("traineddata: dawg word deeper than %d unichars", maxDepth)
+	// DFS over a shared byte buffer, copying to a string only
+	// at word ends: the auto-dictionary walks eng's whole
+	// system DAWG on first read, and prefix-string
+	// concatenation per edge was most of its cost. Words come
+	// out in depth-first edge order.
+	out := make([]string, 0, min(len(d.edges), maxWords))
+	var buf []byte
+	var walkErr error
+	var walk func(node, depth int)
+	walk = func(node, depth int) {
+		if walkErr != nil {
+			return
 		}
-		type child struct {
-			word string
-			next int
+		if depth > maxDepth {
+			walkErr = fmt.Errorf("traineddata: dawg word deeper than %d unichars", maxDepth)
+			return
 		}
-		var children []child
-		for i := f.node; ; i++ {
+		for i := node; ; i++ {
 			letter, flags, next := d.decode(d.edges[i])
-			word := f.prefix + unichars[letter].Text
+			text := unichars[letter].Text
+			buf = append(buf, text...)
 			if flags&dawgFlagWordEnd != 0 {
-				out = append(out, word)
+				out = append(out, string(buf))
 				if len(out) > maxWords {
-					return nil, fmt.Errorf("traineddata: dawg holds more than %d words", maxWords)
+					walkErr = fmt.Errorf("traineddata: dawg holds more than %d words", maxWords)
+					return
 				}
 			}
 			if next != 0 {
-				children = append(children, child{word, next})
+				walk(next, depth+1)
+				if walkErr != nil {
+					return
+				}
 			}
+			buf = buf[:len(buf)-len(text)]
 			if flags&dawgFlagLast != 0 {
 				break
 			}
 		}
-		for j := len(children) - 1; j >= 0; j-- {
-			stack = append(stack, frame{children[j].next, children[j].word, f.depth + 1})
-		}
+	}
+	walk(0, 0)
+	if walkErr != nil {
+		return nil, walkErr
 	}
 	return out, nil
 }
