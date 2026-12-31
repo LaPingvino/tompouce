@@ -309,6 +309,22 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Low-DPI upscale (0.22.0)** — two layers. Line crops
+  under 20px high (24px hurt skew2: 0.933→0.914) bilinear-upscale 2× before feature
+  extraction (boxes map back; ordinary pages byte-identical).
+  A small page (area ≤ 700×950) is additionally read whole at
+  2× bilinear and the better reading wins by mean calibrated
+  confidence × dictionary hit rate (2% margin), named in
+  `Warnings`, boxes in original pixels;
+  `Options.NoLowDPIUpscale` opts out of both, `RegionHints`
+  skips the page retry (hints would see upscaled blocks).
+  Measured on the fixture area-average downscaled (~100dpi
+  original): 0.5× F1 0.614 → 0.895 oracle-scored via the
+  retry, 0.4× 0.292 → 0.629; at 0.33×/0.25×/0.2× the
+  selector keeps the as-is read, and a second retry level
+  measured worse (0.4× 0.571) so there is exactly one.
+  Nearest-neighbour upscale measured identical to none —
+  bilinear smoothing is the mechanism.
 - **Faint-page threshold (0.21.0)** — ink within ~40 levels
   of paper read nothing at all (ink 215 on 255: 0 words, the
   old contrast floor capped cell thresholds at paper−40).

@@ -71,6 +71,10 @@ func TestDegradedPages(t *testing.T) {
 		{"gradientpaper", gradientPaper(src), 0.94, 0.06},
 		{"tightcrop-limit", tightCrop(src, 0), 0.90, 0.08},
 		{"tightcrop2px-limit", tightCrop(src, 2), 0.94, 0.06},
+		// Low-DPI (0.22.0): area-average downscale; whole-page
+		// 2x upscale retry wins by confidence x dictionary hit.
+		{"lowdpi-half", downArea(src, 0.5), 0.87, 0.10},
+		{"lowdpi-0.4", downArea(src, 0.4), 0.58, 0.20},
 	}
 	reader := &tompouce.OCR{Language: "en", TrainingData: eng}
 	for _, v := range variants {
@@ -332,6 +336,27 @@ func tightCrop(src *image.Gray, pad int) *image.Gray {
 	for y := minY; y <= maxY; y++ {
 		for x := minX; x <= maxX; x++ {
 			out.SetGray(x-minX+pad, y-minY+pad, src.GrayAt(x, y))
+		}
+	}
+	return out
+}
+
+// downArea area-average downscales by f (scanner-like).
+func downArea(src *image.Gray, f float64) *image.Gray {
+	b := src.Bounds()
+	w, h := int(float64(b.Dx())*f), int(float64(b.Dy())*f)
+	out := image.NewGray(image.Rect(0, 0, w, h))
+	box := 1 / f
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			sum, n := 0.0, 0
+			for yy := int(float64(y) * box); yy < int(float64(y+1)*box); yy++ {
+				for xx := int(float64(x) * box); xx < int(float64(x+1)*box); xx++ {
+					sum += float64(src.GrayAt(xx, yy).Y)
+					n++
+				}
+			}
+			out.Pix[y*out.Stride+x] = uint8(math.Round(sum / float64(n)))
 		}
 	}
 	return out

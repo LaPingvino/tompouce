@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.21.0-faintpage"
+const Version = "0.22.0-upscale"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -341,6 +341,11 @@ type Options struct {
 	// Names and out-of-dictionary words stay readable on
 	// strong image evidence; this opts out entirely.
 	NoDictionaryPrefixPruning bool
+	// NoLowDPIUpscale opts this read out of bilinear
+	// upscaling small line crops (height < 20px, the low-DPI
+	// case) before feature extraction. Boxes always stay in
+	// original page pixels either way.
+	NoLowDPIUpscale bool
 	// NoDeskew opts this read out of skew correction (see
 	// OCR.NoDeskew). Skew is still measured and reported.
 	NoDeskew bool
@@ -429,6 +434,9 @@ type Options struct {
 	// re-entry, no panic). A supplied Bias in any block
 	// makes recognition serial, like a page Bias.
 	RegionHints func(block StructureBlock) *RegionOptions
+	// upscaleRetryDepth bounds the low-DPI whole-page
+	// upscale retry recursion (max 1 level: a second measured worse).
+	upscaleRetryDepth int
 }
 
 // OutputForm is the primary text rendering for scripts with

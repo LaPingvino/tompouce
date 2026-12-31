@@ -119,7 +119,15 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 	// Extract + forward once, decode from the probabilities:
 	// the posterior lattice (opt-in) is those same rows, so
 	// asking for it costs no second forward pass.
-	tensor, err := lstm.ExtractLine(Crop(img, cropArea), m.InputHeight, m.XScale)
+	factor := 1
+	if !plan.noUpscale {
+		factor = upscaleFactor(cropArea.Dy())
+	}
+	var cropImg image.Image = Crop(img, cropArea)
+	if factor > 1 {
+		cropImg = upscaleCrop(img, cropArea, factor)
+	}
+	tensor, err := lstm.ExtractLine(cropImg, m.InputHeight, m.XScale)
 	var probs [][]float64
 	if err == nil {
 		probs, err = m.Forward(tensor)
@@ -144,7 +152,7 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 	// Timestep -> source x: one timestep is XScale scaled
 	// pixels; scaled / tensor.Scale is source pixels.
 	xOf := func(t int) int {
-		return cropArea.Min.X + int(math.Round(float64(t*m.XScale)/tensor.Scale))
+		return cropArea.Min.X + int(math.Round(float64(t*m.XScale)/tensor.Scale/float64(factor)))
 	}
 	var words []Word
 	var cur *Word
@@ -281,13 +289,14 @@ func (o *OCR) modelDiagnostics(m *lstm.Model, lang string) ModelDiagnostics {
 // max(16, 2*(Alternatives+1)), capped at 64, so top-n word
 // alternatives have beam mass to come from.
 type decodePlan struct {
-	beam    bool
-	width   int
-	nAlt    int
-	lattice int // Options.Lattice top-k, 0 = none
-	opts    lstm.BeamOptions
-	summary string // decoder description for Page.Warnings
-	diag    DecoderDiagnostics
+	beam      bool
+	width     int
+	nAlt      int
+	lattice   int // Options.Lattice top-k, 0 = none
+	noUpscale bool
+	opts      lstm.BeamOptions
+	summary   string // decoder description for Page.Warnings
+	diag      DecoderDiagnostics
 }
 
 // decodePlanForBlock is decodePlan with a RegionOptions
@@ -392,7 +401,7 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 			summary += "; " + autoNote
 		}
 		diag.Mode, diag.Summary = "greedy", summary
-		return decodePlan{lattice: lattice, summary: summary, diag: diag}
+		return decodePlan{lattice: lattice, noUpscale: opts != nil && opts.NoLowDPIUpscale, summary: summary, diag: diag}
 	}
 	if width == 0 {
 		width = 2 * (nAlt + 1)
@@ -403,7 +412,7 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 			width = 64
 		}
 	}
-	plan := decodePlan{beam: true, width: width, nAlt: nAlt, lattice: lattice}
+	plan := decodePlan{beam: true, width: width, nAlt: nAlt, lattice: lattice, noUpscale: opts != nil && opts.NoLowDPIUpscale}
 	plan.opts.Width = width
 	if charset != "" || blacklist != "" {
 		allow := make(map[rune]bool, len(charset))
@@ -735,7 +744,83 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 // no model supplied; a bad explicit model errors. A segment
 // the engine cannot run (too narrow to scale) keeps its line
 // with no words and a warning count, never a silent drop.
-func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle) (page *Page, ok bool, err error) {
+// readModelPage wraps readModelPageOnce with the low-DPI
+// whole-page upscale retry: a small page (area <= 700x950,
+// roughly under 85dpi for a letter page) is also read at 2x
+// bilinear upscale, and the better reading wins by mean
+// calibrated confidence x dictionary hit rate (margin 2%).
+// Measured on the fixture downscaled area-average (with
+// line-crop upscale also active): 0.5x F1 0.634 -> 0.952 via
+// the retry, 0.4x 0.337 -> 0.667; at 0.33x/0.25x/0.2x the
+// selector keeps the as-is read (upscale scored no better;
+// a second retry level measured worse at 0.4x, 0.571). Boxes map back to original
+// pixels; the winning path is named in Warnings. Skipped
+// when RegionHints is set (hints would see upscaled block
+// coordinates) or NoLowDPIUpscale; Progress/Trace report the
+// as-is read, the retry is silent.
+func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle) (*Page, bool, error) {
+	page, ok, err := o.readModelPageOnce(img, opts, area)
+	if err != nil || !ok || page == nil {
+		return page, ok, err
+	}
+	if opts != nil && (opts.NoLowDPIUpscale || opts.upscaleRetryDepth >= 1 || opts.RegionHints != nil) {
+		return page, ok, err
+	}
+	if area.Dx() > 700 || area.Dy() > 950 || area.Dx() < 80 || area.Dy() < 80 {
+		return page, ok, err
+	}
+	up := upscaleCrop(img, area, 2)
+	opts2 := Options{}
+	if opts != nil {
+		opts2 = *opts
+	}
+	opts2.upscaleRetryDepth++
+	opts2.Progress, opts2.Yield, opts2.Trace = nil, nil, nil
+	upPage, upOK, upErr := o.readModelPage(up, &opts2, up.Bounds())
+	if upErr != nil || !upOK || upPage == nil {
+		return page, ok, err
+	}
+	score := func(p *Page) float64 {
+		words := p.Words()
+		if len(words) == 0 {
+			return 0
+		}
+		conf, hit := 0.0, 0
+		dict, _ := o.autoDictionary()
+		if opts != nil && opts.Dictionary != nil {
+			dict = opts.Dictionary
+		}
+		for _, w := range words {
+			conf += w.Confidence
+			if dict != nil {
+				core := strings.Trim(w.Text, ".,;:!?()[]{}\"'«»“”‘’—–-")
+				if dict.Contains(core) || dict.Contains(strings.ToLower(core)) || dict.Contains(upperFirst(core)) {
+					hit++
+				}
+			}
+		}
+		mean := conf / float64(len(words))
+		if dict == nil || dict.Len() == 0 {
+			return mean
+		}
+		return mean * float64(hit) / float64(len(words))
+	}
+	if score(upPage) <= score(page)*1.02 {
+		return page, ok, err
+	}
+	scalePageBoxes(upPage, 2, area.Min)
+	upPage.Bounds = img.Bounds()
+	upPage.DPI = opts.dpi()
+	if upPage.Structure != nil {
+		upPage.Structure.Bounds = img.Bounds()
+		upPage.Structure.DPI = opts.dpi()
+	}
+	upPage.Warnings = append(upPage.Warnings,
+		"low-DPI upscale retry: 2x bilinear whole-page read scored better (mean calibrated confidence x dictionary hit) and won; boxes in original pixels")
+	return upPage, true, nil
+}
+
+func (o *OCR) readModelPageOnce(img image.Image, opts *Options, area image.Rectangle) (page *Page, ok bool, err error) {
 	if o.TrainingData == nil {
 		return nil, false, nil
 	}
