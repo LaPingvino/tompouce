@@ -308,6 +308,17 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Posterior lattice, opt-in (0.18.0)** — `Options.Lattice: k`
+  fills `Line.Lattice` with the top-k posterior arcs per
+  timestep (blank arcs carry folded Joined/Broken mass, space
+  symbol marked, boxes in page pixels): the CTC lattice for
+  rescoring by a grammar/dictionary/second model, computed
+  from the same forward pass as the reading (no second pass).
+  Off by default (timesteps × k probabilities per line is real
+  memory), engages neither beam nor dictionary by itself, and
+  never changes the reading — measured: top-1 arc path
+  collapses to the greedy reading exactly, full-row arcs sum
+  to 1 per step, ratchet unchanged.
 - **Exact-installed-model resolution (0.17.0)** — the
   BCP 47 → traineddata table now covers the whole
   tessdata_fast language list (`sv`→`swe`, `fi`→`fin`,

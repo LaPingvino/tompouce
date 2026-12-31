@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.17.0-exactmodel"
+const Version = "0.18.0-lattice"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -285,6 +285,13 @@ type Options struct {
 	// score mass); the beam width derives from it unless
 	// BeamWidth is set.
 	Alternatives int
+	// Lattice, when > 0, fills Line.Lattice with the top-k
+	// posterior arcs per timestep (k = Lattice): the CTC
+	// lattice for rescoring by a grammar/dictionary/second
+	// model. Opt-in because it is timesteps x k probabilities
+	// per line; it does not change the reading, and engages
+	// neither beam nor dictionary by itself. 0 = none.
+	Lattice int
 	// BeamWidth is the CTC beam width: 0 derives it (greedy
 	// when no dictionary is in effect and no alternatives or
 	// hooks are requested, else max(16, 2*(Alternatives+1))
@@ -465,6 +472,9 @@ func (opts *Options) validate(bounds image.Rectangle) error {
 	}
 	if opts.Alternatives < 0 {
 		return fmt.Errorf("%w: alternatives %d", ErrInvalidOptions, opts.Alternatives)
+	}
+	if opts.Lattice < 0 {
+		return fmt.Errorf("%w: lattice %d", ErrInvalidOptions, opts.Lattice)
 	}
 	if opts.BeamWidth < 0 {
 		return fmt.Errorf("%w: beam width %d", ErrInvalidOptions, opts.BeamWidth)

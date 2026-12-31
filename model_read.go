@@ -113,25 +113,33 @@ func modelDirection(m *lstm.Model) Direction {
 	return DirectionLTR
 }
 
-func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, float64, []Alternative, TensorDiagnostics, error) {
+func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, float64, []Alternative, []LatticeStep, TensorDiagnostics, error) {
 	var chars []lstm.Char
 	var hyps []*lstm.Hypothesis
-	var tensor *lstm.Tensor
-	var err error
-	if plan.beam {
-		hyps, tensor, err = m.BeamLine(Crop(img, cropArea), plan.opts)
-		if err == nil && len(hyps) > 0 {
-			chars = hyps[0].Chars
-		}
-	} else {
-		var line *lstm.Line
-		line, tensor, err = m.RecognizeLine(Crop(img, cropArea))
-		if err == nil {
-			chars = line.Chars
+	// Extract + forward once, decode from the probabilities:
+	// the posterior lattice (opt-in) is those same rows, so
+	// asking for it costs no second forward pass.
+	tensor, err := lstm.ExtractLine(Crop(img, cropArea), m.InputHeight, m.XScale)
+	var probs [][]float64
+	if err == nil {
+		probs, err = m.Forward(tensor)
+	}
+	if err == nil {
+		if plan.beam {
+			hyps, err = m.Beam(probs, plan.opts)
+			if err == nil && len(hyps) > 0 {
+				chars = hyps[0].Chars
+			}
+		} else {
+			var line *lstm.Line
+			line, err = m.Greedy(probs)
+			if err == nil {
+				chars = line.Chars
+			}
 		}
 	}
 	if err != nil {
-		return nil, 0, nil, tensorDiagnostics(tensor, m), err
+		return nil, 0, nil, nil, tensorDiagnostics(tensor, m), err
 	}
 	// Timestep -> source x: one timestep is XScale scaled
 	// pixels; scaled / tensor.Scale is source pixels.
@@ -185,7 +193,25 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 			lineAlts = append(lineAlts, Alternative{Text: h.Text, Score: h.Score})
 		}
 	}
-	return words, lineScore, lineAlts, tensorDiagnostics(tensor, m), nil
+	var lattice []LatticeStep
+	if plan.lattice > 0 {
+		steps, lerr := m.PosteriorLattice(probs, plan.lattice)
+		if lerr == nil {
+			lattice = make([]LatticeStep, len(steps))
+			for i, st := range steps {
+				box := image.Rect(xOf(st.Timestep), lineBox.Min.Y, xOf(st.Timestep+1), lineBox.Max.Y)
+				if box.Dx() < 1 {
+					box.Max.X = box.Min.X + 1
+				}
+				arcs := make([]LatticeArc, len(st.Arcs))
+				for j, a := range st.Arcs {
+					arcs[j] = LatticeArc{Text: a.Text, Probability: a.Probability, Blank: a.Blank, Space: a.Space}
+				}
+				lattice[i] = LatticeStep{Box: box, Arcs: arcs}
+			}
+		}
+	}
+	return words, lineScore, lineAlts, lattice, tensorDiagnostics(tensor, m), nil
 }
 
 // tensorDiagnostics summarises a line tensor for
@@ -257,6 +283,7 @@ type decodePlan struct {
 	beam    bool
 	width   int
 	nAlt    int
+	lattice int // Options.Lattice top-k, 0 = none
 	opts    lstm.BeamOptions
 	summary string // decoder description for Page.Warnings
 	diag    DecoderDiagnostics
@@ -311,10 +338,10 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 	dict, autoUsed := o.dictionaryForAuto(opts, auto)
 	var charset, blacklist string
 	var bias Bias
-	nAlt, width := 0, 0
+	nAlt, width, lattice := 0, 0, 0
 	if opts != nil {
 		charset, blacklist, bias = opts.Charset, opts.Blacklist, opts.Bias
-		nAlt, width = opts.Alternatives, opts.BeamWidth
+		nAlt, width, lattice = opts.Alternatives, opts.BeamWidth, opts.Lattice
 	}
 	var hooks []string
 	if autoUsed && auto.Len() > 0 {
@@ -340,6 +367,9 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 	if nAlt > 0 {
 		hooks = append(hooks, fmt.Sprintf("alternatives top-%d", nAlt))
 	}
+	if lattice > 0 {
+		hooks = append(hooks, fmt.Sprintf("posterior lattice top-%d", lattice))
+	}
 	diag := DecoderDiagnostics{
 		DictionaryWords: dict.Len(), AutoDictionary: autoUsed,
 		Bias: bias != nil, Charset: charset != "", Blacklist: blacklist != "",
@@ -348,13 +378,20 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 	if opts != nil {
 		diag.LexiconWords = len(opts.Lexicon)
 	}
-	if width == 0 && len(hooks) == 0 {
+	engaging := len(hooks)
+	if lattice > 0 {
+		engaging-- // lattice is evidence, not a decoder hook
+	}
+	if width == 0 && engaging == 0 {
 		summary := "CTC greedy decode"
+		if lattice > 0 {
+			summary += fmt.Sprintf(", hooks applied: posterior lattice top-%d", lattice)
+		}
 		if autoNote != "" {
 			summary += "; " + autoNote
 		}
 		diag.Mode, diag.Summary = "greedy", summary
-		return decodePlan{summary: summary, diag: diag}
+		return decodePlan{lattice: lattice, summary: summary, diag: diag}
 	}
 	if width == 0 {
 		width = 2 * (nAlt + 1)
@@ -365,7 +402,7 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 			width = 64
 		}
 	}
-	plan := decodePlan{beam: true, width: width, nAlt: nAlt}
+	plan := decodePlan{beam: true, width: width, nAlt: nAlt, lattice: lattice}
 	plan.opts.Width = width
 	if charset != "" || blacklist != "" {
 		allow := make(map[rune]bool, len(charset))
@@ -559,7 +596,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	tr.emit(TraceEvent{Kind: "deskew", Stage: StagePreprocess, Message: deskew.warning(), Value: deskew.deg, Duration: deskewDur})
 	_, inkDiag := inkMapStats(workImg, workArea)
 	recStart := time.Now()
-	words, lineScore, lineAlts, tensorDiag, err := recognizeWords(m, workImg, workArea, workArea, plan)
+	words, lineScore, lineAlts, lattice, tensorDiag, err := recognizeWords(m, workImg, workArea, workArea, plan)
 	recDur := time.Since(recStart)
 	if err != nil {
 		tr.emit(TraceEvent{Kind: "line-failed", Stage: StageRecognise, Message: err.Error(), Box: area, Duration: recDur})
@@ -569,6 +606,9 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	fillEvidence(workImg, inkMap(workImg, workArea.Intersect(workImg.Bounds())), workArea.Intersect(workImg.Bounds()), evLine)
 	words = evLine[0].Words
 	deskew.mapWords(words)
+	for i := range lattice {
+		lattice[i].Box = deskew.mapBox(lattice[i].Box)
+	}
 	opts.recogniseDone(1, 1)
 	meanConf := 0.0
 	for _, w := range words {
@@ -595,6 +635,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 		Words:        words,
 		Score:        lineScore,
 		Alternatives: lineAlts,
+		Lattice:      lattice,
 	}
 	if deskew.known {
 		line.Skew, line.SkewKnown = deskew.degAt(float64(area.Min.Y+area.Max.Y)/2), true
@@ -762,12 +803,13 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 				var words []Word
 				var lineScore float64
 				var lineAlts []Alternative
+				var lattice []LatticeStep
 				var tensorDiag TensorDiagnostics
 				var err error
 				if skipLine[i] {
 					tr.emit(TraceEvent{Kind: "region-skipped", Stage: StageRecognise, Message: "block skipped by RegionHints", Box: fl.Box})
 				} else {
-					words, lineScore, lineAlts, tensorDiag, err = recognizeWords(m, workImg, crop, fl.Box, linePlans[i])
+					words, lineScore, lineAlts, lattice, tensorDiag, err = recognizeWords(m, workImg, crop, fl.Box, linePlans[i])
 				}
 				if err != nil {
 					words = nil
@@ -790,6 +832,7 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					Words:        words,
 					Score:        lineScore,
 					Alternatives: lineAlts,
+					Lattice:      lattice,
 					Size:         st.Lines[i].Size,
 					Role:         st.Lines[i].Role,
 					Block:        st.Lines[i].Block,
@@ -836,6 +879,9 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 	// stamp per-line local skew.
 	for i := range lines {
 		deskew.mapWords(lines[i].Words)
+		for j := range lines[i].Lattice {
+			lines[i].Lattice[j].Box = deskew.mapBox(lines[i].Lattice[j].Box)
+		}
 		lines[i].Box = deskew.mapBox(lines[i].Box)
 		found[i].Box = deskew.mapBox(found[i].Box)
 		found[i].Band = deskew.mapBox(found[i].Band)

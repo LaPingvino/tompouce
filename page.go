@@ -307,6 +307,10 @@ type Line struct {
 	// Options.Alternatives engaged beam; nil = not computed.
 	Score        float64
 	Alternatives []Alternative
+	// Lattice is the per-timestep posterior lattice (top-k
+	// arcs per step) when Options.Lattice asked for it; nil
+	// = not computed. See lattice.go.
+	Lattice []LatticeStep
 }
 
 // Style is typographic evidence for a word: what a heading-by-bold
