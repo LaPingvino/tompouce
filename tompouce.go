@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.20.0-calibration"
+const Version = "0.21.0-faintpage"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.

@@ -420,8 +420,14 @@ func segmentBox(ink []bool, w, top, bottom, x0, x1 int) image.Rectangle {
 // by its own paper — globally, the dark region's core capped
 // the threshold at 128 and the faint text vanished entirely
 // (measured 2026-12-29: mixed-contrast page F1 0.000 global).
-// Global contrast under 40 levels is declared blank rather
-// than thresholding noise. Isolated single ink pixels
+// Faint pages (ink within ~40 levels of paper) read when the
+// histogram is strongly bimodal (Otsu eta >= 0.85, class means
+// >= 10 levels apart): two tight clusters are print, however
+// faint; a unimodal spread at the same contrast is noise and
+// stays blank (measured: ink 215/225/235 on 255 read nothing
+// under the old 40-level floor, blank noise sigma 15 inks
+// nothing under the bimodal rule — Gaussian eta ~0.64).
+// Isolated single ink pixels
 // (scanner dust) are removed: real glyph parts, punctuation
 // dots included, touch a neighbour.
 func inkMap(img image.Image, b image.Rectangle) []bool {
@@ -482,6 +488,18 @@ func inkMapStats(img image.Image, b image.Rectangle) ([]bool, InkDiagnostics) {
 	if core < 100 && globalThr > 128 {
 		globalThr = 128
 	}
+	// Faint-page threshold: low global contrast but a strongly
+	// bimodal histogram is faint print, not blank noise. The
+	// Otsu midpoint is the threshold, and the per-cell paper
+	// floor below relaxes from 40 to a third of the class
+	// separation so faint cells are not capped back to blank.
+	faintFloor := 40.0
+	if paper-core <= 64 {
+		if otsu, eta, sep, ok := otsuThreshold(hist); ok && eta >= 0.85 && sep >= 10 {
+			globalThr = int(otsu)
+			faintFloor = max(8, sep/3)
+		}
+	}
 	diag.Threshold = globalThr
 	// Local threshold grid. Cell size tracks area size so a
 	// cell holds a few text lines at any scan resolution.
@@ -521,7 +539,7 @@ func inkMapStats(img image.Image, b image.Rectangle) ([]bool, InkDiagnostics) {
 					}
 				}
 			}
-			thr := math.Min(float64(globalThr), float64(cpaper-40))
+			thr := math.Min(float64(globalThr), float64(cpaper)-faintFloor)
 			// Local threshold only where the cell's paper
 			// actually differs from the page's: where paper
 			// matches, the global threshold is the measured
@@ -531,7 +549,13 @@ func inkMapStats(img image.Image, b image.Rectangle) ([]bool, InkDiagnostics) {
 			if paperDiff < 0 {
 				paperDiff = -paperDiff
 			}
-			if otsu, eta, sep, ok := otsuThreshold(chist); ok && eta >= 0.6 && sep >= 40 && paperDiff >= 25 {
+			if otsu, eta, sep, ok := otsuThreshold(chist); ok &&
+				((eta >= 0.6 && sep >= 40 && paperDiff >= 25) ||
+					// Faint cell: strongly bimodal with the
+					// threshold up near its own paper — faint
+					// print in this cell even when the page
+					// paper matches (mixed faint/dark page).
+					(eta >= 0.85 && sep >= 10 && sep <= 50 && otsu > float64(cpaper)-45)) {
 				diag.LocalCells++
 				thr = otsu
 				if thr > 128 && core < 100 {

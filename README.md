@@ -129,6 +129,7 @@ angles disagree with the global angle:
 | specks, 0.1% black pixels | 0.085 | 0.865 / 0.042 |
 | spot clusters (dirty paper) | page-fusing | 0.897 / 0.054 |
 | low contrast, ink 175 on 255 | 0.000 | 0.971 / 0.023 |
+| faint, ink 215–240 on 255 | 0.000 | 0.971 / 0.023 |
 | grey paper, ink 0 on 140 | 0.914 | 0.971 / 0.023 |
 | blur, 3x3 box twice | 0.200 | 0.854 / 0.050 |
 | Gaussian noise sigma 15 / 30 | — | 0.981 / 0.942 |
@@ -308,6 +309,21 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Faint-page threshold (0.21.0)** — ink within ~40 levels
+  of paper read nothing at all (ink 215 on 255: 0 words, the
+  old contrast floor capped cell thresholds at paper−40).
+  Now a strongly bimodal histogram (Otsu η ≥ 0.85, class
+  means ≥ 10 levels apart) at low contrast is faint print:
+  threshold at the Otsu midpoint, cell paper floor relaxed
+  to a third of the class separation, faint cells threshold
+  locally even where page paper matches. Unimodal spread at
+  the same contrast stays blank (blank noise σ15: 0 lines;
+  Gaussian η ≈ 0.64 under the gate). Measured: ink
+  215/225/235/240 on 255 all read the fixture at F1 0.971 /
+  CER 0.023 (was 0.000 from 215 up); every other degraded
+  variant and the ratchet identical (blur briefly regressed
+  0.854→0.846 under an unbounded faint-cell rule; sep ≤ 50
+  restored it).
 - **Confidence calibration (0.20.0)** — raw word confidence
   (mean char peak softmax) measured badly overconfident in
   the middle: on 535 words from the fixture page and degraded

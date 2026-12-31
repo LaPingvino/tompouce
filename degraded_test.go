@@ -55,6 +55,12 @@ func TestDegradedPages(t *testing.T) {
 		{"specks0.1pct", specks(src), 0.80, 0.10},
 		{"spots-clusters", spots(src), 0.88, 0.06},
 		{"lowcontrast-ink175", remap(src, 175, 255), 0.94, 0.06},
+		// Faint page (0.21.0): ink within 40/30/20 levels of
+		// paper read nothing under the old contrast floor;
+		// strongly bimodal histogram now thresholds at Otsu.
+		{"faint-ink215", remap(src, 215, 255), 0.94, 0.06},
+		{"faint-ink225", remap(src, 225, 255), 0.94, 0.06},
+		{"faint-ink235", remap(src, 235, 255), 0.94, 0.06},
 		{"greypaper140", remap(src, 0, 140), 0.94, 0.06},
 		{"blur3x3x2", blur(src), 0.80, 0.10},
 		{"noise15", noise(src, 15), 0.94, 0.06},
@@ -88,9 +94,10 @@ func TestDegradedPages(t *testing.T) {
 	}
 }
 
-// Contrast under 40 levels is blank, not noise to threshold:
-// a faint smudge page yields no lines. Faint-but-real print
-// (ink 175 on 255) does yield lines.
+// Faint coherent ink (contrast under the old 40-level floor)
+// yields lines when the histogram is strongly bimodal;
+// blank noise at the same contrast yields none (unimodal,
+// Otsu eta ~0.64, under the 0.85 faint gate).
 func TestLayoutContrastFloor(t *testing.T) {
 	page := func(ink, paper uint8) *image.Gray {
 		img := image.NewGray(image.Rect(0, 0, 400, 120))
@@ -108,8 +115,21 @@ func TestLayoutContrastFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(lines) != 1 {
+		t.Errorf("contrast-25 coherent ink lines %v, want 1 (faint page)", lines)
+	}
+	blank := image.NewGray(image.Rect(0, 0, 850, 1100))
+	rng := rand.New(rand.NewSource(3))
+	for i := range blank.Pix {
+		v := 250 + rng.NormFloat64()*15
+		blank.Pix[i] = uint8(math.Max(0, math.Min(255, v)))
+	}
+	lines, err = tompouce.New().Layout(context.Background(), blank, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(lines) != 0 {
-		t.Errorf("contrast-25 page lines %v, want none", lines)
+		t.Errorf("blank noise sigma15 lines %v, want none", lines)
 	}
 	lines, err = tompouce.New().Layout(context.Background(), page(175, 255), nil)
 	if err != nil {
