@@ -308,6 +308,23 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Exact-installed-model resolution (0.17.0)** — the
+  BCP 47 → traineddata table now covers the whole
+  tessdata_fast language list (`sv`→`swe`, `fi`→`fin`,
+  `el`→`ell`, `uk`→`ukr`, …; it covered Accolade's
+  languages plus some, and Swedish was the measured gap).
+  `ModelCatalog.Resolve(tag)` / `ForLanguage` try, in order:
+  an installed code spelled as asked (`swe`, `script/latin`,
+  a custom code), the forward table, then reverse mapping
+  over actually-installed codes (`LanguageForModelCode`:
+  `swe`→`sv`, `por`→`pt`, `chi_sim`→`zh-Hans`; suffixed
+  codes match by base) — exact installed model always beats
+  the fallback plan, so a language with its own model never
+  reads through its script fallback. Unknown with nothing
+  installed stays honest `ErrModelNotFound` naming the codes
+  tried. Haitian/Inuktitut fallback entries retired in
+  the same change: both have own models (`hat`, `iku`) and
+  a fallback must not shadow a real model.
 - **ScoreText / Options.Lines (0.16.0)** — `OCR.ScoreText`
   CTC forced alignment for closed-set candidates;
   `Options.Lines` re-reads caller line boxes with

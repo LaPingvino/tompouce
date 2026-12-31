@@ -494,10 +494,15 @@ func TestScriptModelFallback(t *testing.T) {
 }
 
 func TestFallbackTable(t *testing.T) {
-	for _, tag := range []string{"tet", "tok", "io", "hi-Latn", "zh-Latn", "iu", "mn-Mong", "tok-Qabp"} {
+	for _, tag := range []string{"tet", "tok", "io", "hi-Latn", "zh-Latn", "mn-Mong", "tok-Qabp"} {
 		if _, ok := tompouce.LanguageFallback(tag); !ok {
 			t.Errorf("no fallback entry for %q", tag)
 		}
+	}
+	// iu/ht retired from the fallback table in 0.17.0: iku/hat
+	// are real tessdata models, resolved as own models now.
+	if code, ok := tompouce.ModelCode("iu"); !ok || code != "iku" {
+		t.Errorf("ModelCode(iu) = %q, %v; want iku", code, ok)
 	}
 	if f, _ := tompouce.LanguageFallback("tok"); f.Charset == "" {
 		t.Errorf("tok fallback should carry its 14-letter charset")

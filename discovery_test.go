@@ -106,3 +106,55 @@ func TestDiscoverWordLists(t *testing.T) {
 		t.Fatalf("word lists = %+v", lists)
 	}
 }
+
+// Exact-installed resolution: sv finds swe (forward table now
+// covers it, reverse mapping over installed codes is the
+// mechanism), exact installed beats fallback, custom codes
+// resolve by spelling, unknown stays honest not-found.
+func TestForLanguageExactInstalled(t *testing.T) {
+	eng := engModel(t)
+	dir := t.TempDir()
+	writeModel(t, dir, "swe.traineddata", eng)
+	writeModel(t, dir, "tet.traineddata", eng)
+	writeModel(t, dir, "script/Latin.traineddata", eng)
+	writeModel(t, dir, "xyz.traineddata", eng)
+	for tag, want := range map[string]string{
+		"sv": "swe", "sv-SE": "swe", "swe": "swe", "SWE": "swe",
+		"tet":          "tet", // own model beats script/Latin fallback
+		"xyz":          "xyz", // custom installed code, by spelling
+		"script/latin": "script/Latin",
+	} {
+		r, err := tompouce.ForLanguage(tag, []string{dir})
+		if err != nil {
+			t.Errorf("ForLanguage(%q): %v", tag, err)
+			continue
+		}
+		if r.ModelCode != want {
+			t.Errorf("ForLanguage(%q) code=%q, want %q", tag, r.ModelCode, want)
+		}
+	}
+	cat := tompouce.DiscoverModels([]string{dir})
+	if m, ok := cat.Resolve("sv"); !ok || m.Code != "swe" {
+		t.Errorf("Resolve(sv) = %+v, %v", m, ok)
+	}
+	if _, ok := cat.Resolve("fi"); ok {
+		t.Errorf("Resolve(fi) ok with no fin installed")
+	}
+	if _, err := tompouce.ForLanguage("fi", []string{dir}); !errors.Is(err, tompouce.ErrModelNotFound) {
+		t.Errorf("ForLanguage(fi) err=%v, want not-found naming fin", err)
+	} else if !strings.Contains(err.Error(), "fin") {
+		t.Errorf("not-found should name tried code fin: %v", err)
+	}
+	if code, ok := tompouce.ModelCode("sv"); !ok || code != "swe" {
+		t.Errorf("ModelCode(sv) = %q, %v", code, ok)
+	}
+	if lang, ok := tompouce.LanguageForModelCode("swe"); !ok || lang != "sv" {
+		t.Errorf("LanguageForModelCode(swe) = %q, %v", lang, ok)
+	}
+	if lang, ok := tompouce.LanguageForModelCode("por"); !ok || lang != "pt" {
+		t.Errorf("LanguageForModelCode(por) = %q, %v", lang, ok)
+	}
+	if _, ok := tompouce.LanguageForModelCode("script/Latin"); ok {
+		t.Errorf("script model must not claim a language")
+	}
+}

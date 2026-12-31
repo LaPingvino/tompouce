@@ -76,6 +76,23 @@ var modelCodes = map[string]string{
 	"ro": "ron", "sa": "san", "sd": "snd", "si": "sin", "sk": "slk",
 	"sl": "slv", "sq": "sqi", "sr": "srp", "sr-latn": "srp_latn",
 	"su": "sun", "te": "tel", "ti": "tir", "tr": "tur", "uz-cyrl": "uzb_cyrl",
+	// Rest of the tessdata_fast language list (verified against
+	// tesseract(1) language codes): a language tompouce knows a
+	// model exists for must resolve even when no Accolade
+	// language needed it — sv->swe was the measured gap
+	// (installed swe.traineddata, ForLanguage("sv") not-found).
+	"bg": "bul", "br": "bre", "chr": "chr", "dv": "div", "dz": "dzo",
+	"el": "ell", "enm": "enm", "et": "est", "eu": "eus", "fi": "fin",
+	"fo": "fao", "fy": "fry", "ga": "gle", "gd": "gla", "gl": "glg",
+	"grc": "grc", "gu": "guj", "ht": "hat", "hr": "hrv", "hu": "hun",
+	"hy": "hye", "iu": "iku", "jv": "jav", "ka": "kat", "kk": "kaz",
+	"kn": "kan", "ku": "kmr", "nb": "nor", "nn": "nor", "no": "nor",
+	"nob": "nor", "nno": "nor", "sv": "swe", "sw": "swa", "syr": "syr",
+	"ta": "tam", "tg": "tgk", "th": "tha", "tt": "tat", "ug": "uig",
+	"uk": "ukr", "ur": "urd", "uz": "uzb", "vi": "vie", "yi": "yid",
+	"yo": "yor",
+	// Legacy BCP 47 primary subtags still seen in the wild.
+	"iw": "heb", "in": "ind", "ji": "yid",
 	// "tet" and "tok": no traineddata known, deliberately absent;
 	// see the fallback table below.
 }
@@ -91,6 +108,45 @@ var knownModelCodes = func() map[string]bool {
 	for _, code := range modelCodes {
 		m[code] = true
 	}
+	return m
+}()
+
+// LanguageForModelCode is ModelCode reversed: the BCP 47 tag
+// a traineddata code serves ("swe" -> "sv", "por" -> "pt",
+// "chi_sim" -> "zh-Hans"). Discovery uses it to match an
+// installed model to a requested tag whose own table entry is
+// missing or spelled differently; callers listing installed
+// models use it to name them in BCP 47. Script models and
+// unknown/custom codes report not-ok: their language is not
+// known from the code alone.
+func LanguageForModelCode(code string) (string, bool) {
+	tag, ok := modelCodeLanguages[strings.ToLower(strings.TrimSpace(code))]
+	return tag, ok
+}
+
+// modelCodeLanguages inverts modelCodes, preferring the
+// shortest (bare-language) tag per code, then bareLanguage.
+var modelCodeLanguages = func() map[string]string {
+	m := map[string]string{}
+	for tag, code := range modelCodes {
+		if cur, ok := m[code]; !ok || len(tag) < len(cur) ||
+			(len(tag) == len(cur) && tag < cur) {
+			m[code] = tag
+		}
+	}
+	for tag, code := range bareLanguage {
+		m[code] = tag
+	}
+	// Canonical spellings where the shortest tag is a legacy or
+	// region form: por serves pt, chi_sim zh-Hans (not bare zh,
+	// which would claim the traditional-script reader too).
+	m["por"] = "pt"
+	m["chi_sim"] = "zh-Hans"
+	m["chi_tra"] = "zh-Hant"
+	m["nor"] = "no"
+	m["heb"] = "he"
+	m["ind"] = "id"
+	m["yid"] = "yi"
 	return m
 }()
 
@@ -252,8 +308,10 @@ var fallbacks = func() map[string]Fallback {
 			"Tok Pisin: English-based creole, phonetic spelling"},
 		{"pcm", "Latin", []string{"eng", "script/Latin"}, "",
 			"Nigerian Pidgin: English-based, Latin letters"},
-		{"hat", "Latin", []string{"fra", "script/Latin"}, "",
-			"Haitian Creole: French-based, phonetic Latin orthography"},
+		// Haitian Creole (ht/hat) and Inuktitut (iu/iku) had
+		// fallback entries here until 0.17.0 completed the
+		// tessdata_fast table: both have own models, and a
+		// fallback entry must not shadow a real model.
 		{"pap", "Latin", []string{"spa", "nld", "script/Latin"}, "",
 			"Papiamento: Spanish/Portuguese/Dutch layers, Latin letters"},
 		{"ch", "Latin", []string{"spa", "script/Latin"}, "",
@@ -287,8 +345,6 @@ var fallbacks = func() map[string]Fallback {
 		{"kk-latn", "Latin", []string{"script/Latin", "tur"}, "",
 			"Kazakh in its Latin orthography, not the Cyrillic model"},
 		// Other scripts with no language model.
-		{"iu", "Canadian_Aboriginal", []string{"script/Canadian_Aboriginal"}, "",
-			"Inuktitut syllabics: script model only"},
 		{"arc", "Syriac", []string{"script/Syriac"}, "",
 			"Aramaic in Syriac script"},
 		{"lad", "Hebrew", []string{"heb", "script/Hebrew"}, "",

@@ -62,6 +62,75 @@ func (c *ModelCatalog) Find(code string) (InstalledModel, bool) {
 	return InstalledModel{}, false
 }
 
+// Resolve returns the installed model that exactly serves a
+// BCP 47 tag or traineddata code, without fallback plans:
+// an installed code spelled as the tag ("swe", "script/Latin",
+// a custom "xyz"), the tag's ModelCode if installed, or an
+// installed code whose reverse-mapped language
+// (LanguageForModelCode) is the tag's primary subtag — so
+// "sv"/"sv-SE" find an installed swe.traineddata even where
+// the forward table has no entry, and a suffixed installed
+// code ("swe_latn") matches by its base. Exact beats fallback
+// in ForLanguage: a language with its own installed model is
+// never read through its script fallback.
+func (c *ModelCatalog) Resolve(tag string) (InstalledModel, bool) {
+	for _, code := range c.exactCodes(tag) {
+		if m, ok := c.Find(code); ok {
+			return m, true
+		}
+	}
+	return InstalledModel{}, false
+}
+
+// exactCodes is the ordered candidate list Resolve tries,
+// also the head of ForLanguage's list (its error names them).
+func (c *ModelCatalog) exactCodes(tag string) []string {
+	var codes []string
+	add := func(code string) {
+		if code != "" && !contains(codes, code) {
+			codes = append(codes, code)
+		}
+	}
+	raw := strings.TrimSpace(tag)
+	primary := strings.ToLower(strings.ReplaceAll(raw, "_", "-"))
+	if i := strings.IndexByte(primary, '-'); i > 0 {
+		primary = primary[:i]
+	}
+	// 1. Installed code spelled as asked, case-insensitively
+	// ("SWE", "script/latin", "chi-sim" for chi_sim), or as
+	// the tag's primary subtag ("swe-SE" -> swe).
+	for _, m := range c.Models {
+		if strings.EqualFold(m.Code, raw) ||
+			strings.EqualFold(m.Code, strings.ReplaceAll(raw, "-", "_")) ||
+			strings.EqualFold(m.Code, strings.ReplaceAll(raw, "-", "/")) ||
+			strings.EqualFold(m.Code, primary) {
+			add(m.Code)
+		}
+	}
+	// 2. The forward table.
+	if code, ok := ModelCode(tag); ok {
+		add(code)
+	}
+	// 3. Reverse mapping over what is actually installed:
+	// code (or its _suffix base) -> BCP 47 -> primary subtag.
+	for _, m := range c.Models {
+		base := m.Code
+		if i := strings.IndexByte(base, '_'); i > 0 {
+			base = base[:i]
+		}
+		if lang, ok := LanguageForModelCode(base); ok {
+			lp := strings.ToLower(lang)
+			if i := strings.IndexByte(lp, '-'); i > 0 {
+				lp = lp[:i]
+			}
+			if lp == primary {
+				add(m.Code)
+			}
+		}
+	}
+	return codes
+}
+
 // Codes lists the available traineddata codes, sorted.
 func (c *ModelCatalog) Codes() []string {
 	out := make([]string, len(c.Models))
@@ -197,9 +266,11 @@ func LoadModel(code string, dirs []string) ([]byte, InstalledModel, error) {
 
 // ForLanguage returns a reader for a BCP 47 tag (or traineddata
 // code) using an installed model: the language's own model if
-// present, else its fallback plan's models in order (script
-// models included), else *ModelNotFoundError naming the codes
-// tried and directories searched. This is the no-Tesseract
+// present (ModelCatalog.Resolve: exact installed code,
+// forward table, or reverse-mapped installed code — "sv"
+// finds swe.traineddata), else its fallback plan's models in
+// order (script models included), else *ModelNotFoundError
+// naming the codes tried and directories searched. This is the no-Tesseract
 // path: tompouce reads the original traineddata files an
 // installed tesseract would have used, without the binary.
 func ForLanguage(tag string, dirs []string) (*OCR, error) {
@@ -212,10 +283,11 @@ func ForLanguage(tag string, dirs []string) (*OCR, error) {
 // which model actually loaded is in its ModelCode/ModelPath.
 func (o *OCR) ForLanguage(tag string) (*OCR, error) {
 	cat := DiscoverModels(o.ModelDirs)
-	var codes []string
-	if code, ok := ModelCode(tag); ok {
-		codes = append(codes, code)
-	}
+	// Exact installed model first (installed-code spelling,
+	// forward table, reverse mapping over installed codes),
+	// fallback plan only after: sv finds swe, and a language
+	// with its own installed model never reads via fallback.
+	codes := cat.exactCodes(tag)
 	if f, ok := o.FallbackFor(tag); ok {
 		for _, m := range f.Models {
 			if !contains(codes, m) {
