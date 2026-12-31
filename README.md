@@ -309,6 +309,23 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **tessdata_best retry (0.23.0)** — best models ship in
+  training state with plain float64 matrices and a bigger
+  network (eng: Lfys64/Lfx512, 15.4MB vs fast Lfys48/Lfx192,
+  4.1MB int8); the parser now accepts them (a true checkpoint
+  with Adam matrices still fails the consumed-bytes check,
+  honestly). Measured eng best vs fast on the fixture: clean
+  fast 54/54 words vs best 53/54, half-size fast 50 vs best
+  33, 0.4× best 44 vs fast 36, best ~1.8× page time — so best
+  is a retry, not a replacement. `OCR.RetryTrainingData`
+  (or `Options.RetryTrainingData`): when a read's mean
+  calibrated confidence falls below `Options.RetryBelow`
+  (default 0.85), re-read with the retry model and keep the
+  better score (mean confidence × dictionary hit, 2%
+  margin), named in `Warnings` either way. On the 0.4×
+  downscale the best retry wins and is kept; clean and
+  half-size never trigger or never win. Best eng is
+  recipe-only in testdata (size), skip-if-absent test.
 - **Low-DPI upscale (0.22.0)** — two layers. Line crops
   under 20px high (24px hurt skew2: 0.933→0.914) bilinear-upscale 2× before feature
   extraction (boxes map back; ordinary pages byte-identical).

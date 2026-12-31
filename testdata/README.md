@@ -100,3 +100,12 @@
   columns ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ / ᠰᠠᠶᠢᠨ ᠪᠠᠶᠢᠨᠠ ᠤᠤ / ᠨᠠᠷᠠ ᠰᠠᠷᠠ plus an
   unknown X mark. Read back exact except ᠤᠤ as ᠣᠣ (o/u share
   a glyph; canonical o, alternative on the char).
+- `eng-best.traineddata` is recipe-only (15,400,601 B,
+  Apache-2.0, tessdata_best — licence verified at source
+  2026-12-31: "All data in the repository are licensed under
+  the Apache-2.0 License"). Fetch into this directory (test
+  skips when absent) and verify sha256:
+  https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata
+  sha256 `8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba`.
+  Anatomy: training-state nodes, float64 matrices, Lfys64/
+  Lfx512 — the retry-model fixture (0.23.0).

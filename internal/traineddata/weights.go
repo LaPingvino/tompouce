@@ -49,6 +49,13 @@ package traineddata
 // scales as a GenericVector: int32 count (== dim1) + that many
 // float64 (float32 in the pre-double format, mode without 128).
 // Eng mode is 133 = int8|Adam|double on all 18 matrices.
+// tessdata_best models ship in training state (node Training
+// flag set) with plain float64 matrices (mode 128) and a
+// bigger network (eng best: Lfys64/Lfx512 vs fast Lfys48/
+// Lfx192, 15.4MB vs 4.1MB); they parse and run as-is. A true
+// training checkpoint with appended Adam/update matrices
+// would misalign and fail the consumed-bytes check in
+// Weights() — honest error, never a silent misread.
 //
 // Scales are stored as written in the file. Upstream writes
 // in-memory scale * INT8_MAX, where in-memory scale is
@@ -396,12 +403,6 @@ func (r *weightReader) node(depth int) (*Node, error) {
 		n.Inputs > 1<<24 || n.Outputs > 1<<24 || n.NumWeights > 1<<31-1 {
 		return nil, fmt.Errorf("traineddata: weights %s %q header ni=%d no=%d num_weights=%d implausible at %d",
 			typ, n.Name, n.Inputs, n.Outputs, n.NumWeights, start)
-	}
-	if n.Training {
-		// Training-state serialization appends update/Adam
-		// matrices this parser does not walk; refuse rather
-		// than misalign silently.
-		return nil, fmt.Errorf("traineddata: weights %s %q is in training state; training matrices not supported", typ, n.Name)
 	}
 
 	switch {

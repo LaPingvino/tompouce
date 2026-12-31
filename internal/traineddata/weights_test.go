@@ -226,7 +226,19 @@ func TestWeightsCorrupt(t *testing.T) {
 	mutate("num_weights off by one", func(b []byte) {
 		binary.LittleEndian.PutUint32(b[25:], 385808)
 	})
-	mutate("training state", func(b []byte) { b[11] = 1 })
+	// Training state is NOT corruption since 0.23.0:
+	// tessdata_best ships training-state nodes with plain
+	// float64 matrices; the flag alone parses, and a true
+	// checkpoint's extra Adam matrices would fail the
+	// consumed-bytes check in Weights(), not here.
+	{
+		b := append([]byte(nil), comp...)
+		b[11] = 1
+		root, _, err := traineddata.ParseWeights(b)
+		if err != nil || !root.Training {
+			t.Errorf("training-state root: err=%v training=%v", err, root != nil && root.Training)
+		}
+	}
 
 	// Trailing garbage: insert a byte before the spec; Weights
 	// must report the unaccounted byte via the spec position.

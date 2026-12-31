@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.22.0-upscale"
+const Version = "0.23.0-bestretry"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -67,6 +67,14 @@ type OCR struct {
 	// NoAutoDictionary); greedy when no dictionary is in effect
 	// and no other hook asks for beam.
 	TrainingData []byte
+	// RetryTrainingData is a second, usually stronger model
+	// (tessdata_best beside tessdata_fast) for the retry
+	// read: when a model read's mean calibrated confidence
+	// falls below Options.RetryBelow (default 0.85), the page
+	// is re-read with this model and the better reading wins
+	// by mean calibrated confidence x dictionary hit rate.
+	// Nil disables. Options.RetryTrainingData overrides.
+	RetryTrainingData []byte
 	// Fallbacks is manual fallback configuration: BCP 47 tag
 	// (lower-case) to the plan to use for a language with no
 	// model of its own, overriding the built-in table and
@@ -346,6 +354,12 @@ type Options struct {
 	// case) before feature extraction. Boxes always stay in
 	// original page pixels either way.
 	NoLowDPIUpscale bool
+	// RetryTrainingData overrides OCR.RetryTrainingData for
+	// this read; RetryBelow is the mean calibrated
+	// confidence under which the retry read runs (0 = 0.85
+	// when a retry model is set).
+	RetryTrainingData []byte
+	RetryBelow        float64
 	// NoDeskew opts this read out of skew correction (see
 	// OCR.NoDeskew). Skew is still measured and reported.
 	NoDeskew bool
@@ -489,6 +503,9 @@ func (opts *Options) validate(bounds image.Rectangle) error {
 	}
 	if opts.Alternatives < 0 {
 		return fmt.Errorf("%w: alternatives %d", ErrInvalidOptions, opts.Alternatives)
+	}
+	if opts.RetryBelow < 0 || opts.RetryBelow > 1 {
+		return fmt.Errorf("%w: retryBelow %v", ErrInvalidOptions, opts.RetryBelow)
 	}
 	if opts.Lattice < 0 {
 		return fmt.Errorf("%w: lattice %d", ErrInvalidOptions, opts.Lattice)
@@ -705,6 +722,7 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	if ok {
 		// StageRecognise already reported per line segment
 		// by the model path (model_read.go).
+		page = o.retryRead(ctx, img, opts, page)
 		return o.finishPage(page, opts, img, area, "", readStart, tr), nil
 	}
 	box, ink := inkBoxIn(img, area)
