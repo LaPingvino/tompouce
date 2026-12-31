@@ -308,6 +308,12 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **ScoreText / Options.Lines (0.16.0)** — `OCR.ScoreText`
+  CTC forced alignment for closed-set candidates;
+  `Options.Lines` re-reads caller line boxes with
+  Bias/Charset/Dictionary; `Line.Score`/`Line.Alternatives`
+  whole-line beam evidence; caps-abbreviation punctuation
+  bonus (INT. over INT,).
 - `Info()` — name, version, language, model sha256, model version,
   charset (from the profile, else the parsed model; nil while
   unknown, never faked). Cache keys should include it.

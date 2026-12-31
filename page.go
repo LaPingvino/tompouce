@@ -300,6 +300,13 @@ type Line struct {
 	Role   LineRole
 	Block  int
 	Column int
+	// Score is the whole-line decoder score (log-space,
+	// beam mass + bonuses) when beam decoding ran; 0 =
+	// not computed (greedy/baseline). Alternatives are
+	// whole-line alternative readings, best first, when
+	// Options.Alternatives engaged beam; nil = not computed.
+	Score        float64
+	Alternatives []Alternative
 }
 
 // Style is typographic evidence for a word: what a heading-by-bold

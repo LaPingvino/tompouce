@@ -167,3 +167,12 @@ func TestReadBadModelRegionErrors(t *testing.T) {
 		t.Error("bad explicit model read without error")
 	}
 }
+
+func TestAbbreviationPunctBonus(t *testing.T) {
+	if abbreviationPunctBonus("INT.", "INT") <= abbreviationPunctBonus("INT,", "INT") {
+		t.Fatal("INT. must outscore INT,")
+	}
+	if abbreviationPunctBonus("Hello.", "Hello") != 0 || abbreviationPunctBonus("I.", "I") != 0 {
+		t.Fatal("non-abbreviation must earn 0")
+	}
+}

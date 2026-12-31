@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.15.0-discovery"
+const Version = "0.16.0-scoretext"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -264,6 +264,13 @@ type Options struct {
 	// in full-image coordinates. A region outside the image is
 	// an error.
 	Region image.Rectangle
+	// Lines, when non-empty, re-reads exactly these caller
+	// line boxes (full-image coordinates, reading order as
+	// given) instead of running layout: structure-first
+	// consumers hand back the boxes they chose, with this
+	// read's Bias/Charset/Dictionary applied per line.
+	// Requires a model reader.
+	Lines []image.Rectangle
 	// Languages are the BCP 47 languages to read, in preference
 	// order; empty means the reader's Language, and "auto" (or
 	// empty) means detect-and-best-effort. More than one is the
@@ -467,6 +474,11 @@ func (opts *Options) validate(bounds image.Rectangle) error {
 			return fmt.Errorf("%w: empty language name", ErrInvalidOptions)
 		}
 	}
+	for _, box := range opts.Lines {
+		if box.Empty() || !box.In(bounds) {
+			return fmt.Errorf("%w: line box %v outside image %v", ErrInvalidOptions, box, bounds)
+		}
+	}
 	if !opts.Region.Empty() && !opts.Region.In(bounds) {
 		return fmt.Errorf("%w: region %v outside image %v", ErrInvalidOptions, opts.Region, bounds)
 	}
@@ -627,6 +639,28 @@ func (o *OCR) Read(ctx context.Context, img image.Image, opts *Options) (*Page, 
 	// anything taller is a page and goes through layout.
 	// No model: both return ok=false and the baseline below
 	// answers, unchanged.
+	if opts != nil && len(opts.Lines) > 0 {
+		opts.progress(StageLayout)
+		merged := &Page{Bounds: img.Bounds(), DPI: opts.dpi()}
+		for i, box := range opts.Lines {
+			lp, ok, err := o.readModelLine(img, opts, box)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, fmt.Errorf("%w: Options.Lines needs a model reader", ErrInvalidOptions)
+			}
+			merged.Language = lp.Language
+			merged.Quality = lp.Quality
+			for _, reg := range lp.Regions {
+				reg.Order = i
+				merged.Regions = append(merged.Regions, reg)
+			}
+			merged.Warnings = append(merged.Warnings, lp.Warnings...)
+			opts.recogniseDone(i+1, len(opts.Lines))
+		}
+		return o.finishPage(merged, opts, img, area, "", readStart, tr), nil
+	}
 	singleLine := lineShaped(area) ||
 		(opts != nil && (opts.Segment == SegmentSingleLine || opts.Segment == SegmentSingleWord))
 	opts.progress(StageLayout)

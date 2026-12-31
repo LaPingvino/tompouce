@@ -113,7 +113,7 @@ func modelDirection(m *lstm.Model) Direction {
 	return DirectionLTR
 }
 
-func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, TensorDiagnostics, error) {
+func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rectangle, plan decodePlan) ([]Word, float64, []Alternative, TensorDiagnostics, error) {
 	var chars []lstm.Char
 	var hyps []*lstm.Hypothesis
 	var tensor *lstm.Tensor
@@ -131,7 +131,7 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 		}
 	}
 	if err != nil {
-		return nil, tensorDiagnostics(tensor, m), err
+		return nil, 0, nil, tensorDiagnostics(tensor, m), err
 	}
 	// Timestep -> source x: one timestep is XScale scaled
 	// pixels; scaled / tensor.Scale is source pixels.
@@ -174,7 +174,18 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 			words[i].Alternatives = alts[i]
 		}
 	}
-	return words, tensorDiagnostics(tensor, m), nil
+	var lineScore float64
+	var lineAlts []Alternative
+	if len(hyps) > 0 {
+		lineScore = hyps[0].Score
+		for _, h := range hyps[1:] {
+			if plan.nAlt > 0 && len(lineAlts) >= plan.nAlt {
+				break
+			}
+			lineAlts = append(lineAlts, Alternative{Text: h.Text, Score: h.Score})
+		}
+	}
+	return words, lineScore, lineAlts, tensorDiagnostics(tensor, m), nil
 }
 
 // tensorDiagnostics summarises a line tensor for
@@ -440,6 +451,7 @@ func dictionaryBonus(dict *Dictionary, opts *Options, lang string, rtl bool) fun
 		if rtl {
 			word = lstm.LogicalWord(word)
 		}
+		raw := word
 		word = strings.Trim(word, ".,;:!?()[]{}\"'«»“”‘’—–-")
 		if word == "" {
 			return 0
@@ -460,7 +472,7 @@ func dictionaryBonus(dict *Dictionary, opts *Options, lang string, rtl bool) fun
 		// absent words earn 0 and stay readable, word count
 		// is not taxed. 18pp real scan dict-hit 0.788 ->
 		// 0.818, junk lines 128 -> 116.
-		return (best - absent) * 2
+		return (best-absent)*2 + abbreviationPunctBonus(raw, word)
 	}
 }
 
@@ -547,7 +559,7 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	tr.emit(TraceEvent{Kind: "deskew", Stage: StagePreprocess, Message: deskew.warning(), Value: deskew.deg, Duration: deskewDur})
 	_, inkDiag := inkMapStats(workImg, workArea)
 	recStart := time.Now()
-	words, tensorDiag, err := recognizeWords(m, workImg, workArea, workArea, plan)
+	words, lineScore, lineAlts, tensorDiag, err := recognizeWords(m, workImg, workArea, workArea, plan)
 	recDur := time.Since(recStart)
 	if err != nil {
 		tr.emit(TraceEvent{Kind: "line-failed", Stage: StageRecognise, Message: err.Error(), Box: area, Duration: recDur})
@@ -574,13 +586,15 @@ func (o *OCR) readModelLine(img image.Image, opts *Options, area image.Rectangle
 	}
 	line := Line{
 		Block: -1, Column: -1,
-		Box:       area,
-		Baseline:  evLine[0].Baseline,
-		Size:      evLine[0].Size,
-		CellWidth: evLine[0].CellWidth,
-		Direction: modelDirection(m),
-		Lang:      lang,
-		Words:     words,
+		Box:          area,
+		Baseline:     evLine[0].Baseline,
+		Size:         evLine[0].Size,
+		CellWidth:    evLine[0].CellWidth,
+		Direction:    modelDirection(m),
+		Lang:         lang,
+		Words:        words,
+		Score:        lineScore,
+		Alternatives: lineAlts,
 	}
 	if deskew.known {
 		line.Skew, line.SkewKnown = deskew.degAt(float64(area.Min.Y+area.Max.Y)/2), true
@@ -746,12 +760,14 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					fl.Box.Max.X+padX, fl.Box.Max.Y+padY).Intersect(workArea)
 				lineStart := time.Now()
 				var words []Word
+				var lineScore float64
+				var lineAlts []Alternative
 				var tensorDiag TensorDiagnostics
 				var err error
 				if skipLine[i] {
 					tr.emit(TraceEvent{Kind: "region-skipped", Stage: StageRecognise, Message: "block skipped by RegionHints", Box: fl.Box})
 				} else {
-					words, tensorDiag, err = recognizeWords(m, workImg, crop, fl.Box, linePlans[i])
+					words, lineScore, lineAlts, tensorDiag, err = recognizeWords(m, workImg, crop, fl.Box, linePlans[i])
 				}
 				if err != nil {
 					words = nil
@@ -768,14 +784,16 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 					tr.emit(TraceEvent{Kind: "line-recognised", Stage: StageRecognise, Box: fl.Box, Value: meanConf, Count: len(words), Duration: time.Since(lineStart)})
 				}
 				lines[i] = Line{
-					Box:       fl.Box,
-					Direction: modelDirection(m),
-					Lang:      lang,
-					Words:     words,
-					Size:      st.Lines[i].Size,
-					Role:      st.Lines[i].Role,
-					Block:     st.Lines[i].Block,
-					Column:    st.Lines[i].Column,
+					Box:          fl.Box,
+					Direction:    modelDirection(m),
+					Lang:         lang,
+					Words:        words,
+					Score:        lineScore,
+					Alternatives: lineAlts,
+					Size:         st.Lines[i].Size,
+					Role:         st.Lines[i].Role,
+					Block:        st.Lines[i].Block,
+					Column:       st.Lines[i].Column,
 				}
 				lineDiags[i] = LineDiagnostics{
 					Index: i, Box: fl.Box, Band: fl.Band, Crop: crop,
@@ -947,4 +965,29 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 // per-read, either opts out.
 func (o *OCR) noDeskew(opts *Options) bool {
 	return o.NoDeskew || (opts != nil && opts.NoDeskew)
+}
+
+// abbreviationPunctBonus breaks the INT./INT, tie the
+// dictionary cannot: edge punctuation is trimmed before
+// lookup, so both earn the same bonus and the model coin-
+// flips (dirty scan measured INT. 16 vs INT, 15). An
+// all-caps word ending in a period is an abbreviation
+// (INT., EXT., MR., DR.); ending in a comma it almost
+// never is. Small nats: image evidence still wins.
+func abbreviationPunctBonus(raw, trimmed string) float64 {
+	if len(trimmed) < 2 {
+		return 0
+	}
+	for _, r := range trimmed {
+		if r < 'A' || r > 'Z' {
+			return 0
+		}
+	}
+	switch {
+	case strings.HasSuffix(raw, "."):
+		return 0.75
+	case strings.HasSuffix(raw, ","):
+		return -0.75
+	}
+	return 0
 }
