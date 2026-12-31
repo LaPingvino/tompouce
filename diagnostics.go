@@ -14,14 +14,15 @@ package tompouce
 // Confidence semantics, stated once here because every
 // consumer asks: Char.Confidence is the peak softmax
 // probability of the winning label at the timestep(s) that
-// emitted the char, as the LSTM computed it. Word.Confidence
-// is the arithmetic mean of its chars' confidences. It is
-// NOT Tesseract's x_wconf: Tesseract's word confidence is a
-// different statistic over its own decoding (and hOCR
-// renders tompouce's mean x100 into x_wconf only because
-// that is the slot hOCR has). Compare tompouce confidences
-// against tompouce confidences; a threshold tuned on
-// Tesseract output does not transfer.
+// emitted the char, as the LSTM computed it. Word.RawConfidence
+// is the arithmetic mean of its chars' confidences;
+// Word.Confidence is that mean Platt-calibrated to an
+// estimate of P(word correct) (CalibrateConfidence, fitted
+// on degraded fixture variants: ECE 0.098 raw -> 0.021
+// calibrated). It is still NOT Tesseract's x_wconf statistic,
+// though hOCR renders the calibrated value x100 into that
+// slot; a threshold tuned on Tesseract output does not
+// transfer, a calibrated-probability threshold does.
 
 import (
 	"image"

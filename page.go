@@ -339,13 +339,17 @@ type Word struct {
 	// Box is the word's bounding box in page pixels.
 	Box image.Rectangle
 	// Confidence is the engine's confidence, 0..1 (not hOCR's
-	// 0..100): the arithmetic mean of the word's chars'
-	// peak softmax probabilities. It is NOT Tesseract's
-	// x_wconf statistic — hOCR renders this mean x100 into
-	// x_wconf because that is the slot hOCR has, but a
-	// threshold tuned on Tesseract output does not transfer.
-	// 0 means no confidence is claimed.
+	// 0..100). On model reads it is calibrated: an estimate
+	// of P(word is correct), Platt-scaled from the raw mean
+	// char peak softmax in RawConfidence (see
+	// CalibrateConfidence; raw mid-range values are heavily
+	// overconfident). hOCR renders it x100 into x_wconf.
+	// Template/baseline words carry their match confidence
+	// here instead. 0 means no confidence is claimed.
 	Confidence float64
+	// RawConfidence is the uncalibrated mean char peak
+	// softmax on model reads; 0 on template/baseline paths.
+	RawConfidence float64
 	// Alternatives are other readings of this word, best first.
 	// Nil means the engine did not compute alternatives; empty but
 	// non-nil means it computed them and found none.

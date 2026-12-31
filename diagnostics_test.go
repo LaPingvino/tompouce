@@ -86,8 +86,9 @@ func TestDiagnosticsOptIn(t *testing.T) {
 	t.Logf("quality %+v ink %+v", page.Quality, d.Ink)
 }
 
-// Word confidence is mean char confidence — the documented
-// semantics, pinned.
+// Word raw confidence is mean char confidence, and
+// Word.Confidence is its calibration — documented semantics,
+// pinned.
 func TestWordConfidenceIsMeanChar(t *testing.T) {
 	page, _ := engPage(t, nil)
 	checked := 0
@@ -100,8 +101,11 @@ func TestWordConfidenceIsMeanChar(t *testing.T) {
 			mean += c.Confidence
 		}
 		mean /= float64(len(w.Chars))
-		if math.Abs(mean-w.Confidence) > 1e-9 {
-			t.Errorf("word %q confidence %v, mean char %v", w.Text, w.Confidence, mean)
+		if math.Abs(mean-w.RawConfidence) > 1e-9 {
+			t.Errorf("word %q raw confidence %v, mean char %v", w.Text, w.RawConfidence, mean)
+		}
+		if math.Abs(tompouce.CalibrateConfidence(mean)-w.Confidence) > 1e-9 {
+			t.Errorf("word %q confidence %v, calibrated %v", w.Text, w.Confidence, tompouce.CalibrateConfidence(mean))
 		}
 		checked++
 	}

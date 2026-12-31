@@ -308,6 +308,22 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Confidence calibration (0.20.0)** — raw word confidence
+  (mean char peak softmax) measured badly overconfident in
+  the middle: on 535 words from the fixture page and degraded
+  variants (noise/spots/downscale/faint/grey), raw 0.5–0.6
+  words were right 20% of the time, raw 0.8–0.9 right 65%,
+  raw 0.9+ right 96% at mean raw 0.991 (ECE 0.098, Brier
+  0.092). `Word.Confidence` on model reads is now the
+  Platt-calibrated estimate of P(word correct),
+  `sigmoid(0.848·logit(raw) − 1.208)` (`CalibrateConfidence`
+  exported; raw 0.5→0.23, 0.85→0.57, 0.99→0.94), ECE 0.021 /
+  Brier 0.070 on the fit set; the raw mean stays in
+  `Word.RawConfidence`, `Char.Confidence` stays raw peak
+  softmax, junk-line suppression keeps its raw-measured
+  threshold, hOCR `x_wconf` renders the calibrated value.
+  One fixture page's variants — refit on a wider corpus; the
+  mid-range discount is the claim.
 - **Dictionary prefix pruning (0.19.0)** — when a dictionary
   is in effect, beam hypotheses are shaped while a word is
   still building: +0.5 nats while the partial word is a
@@ -388,11 +404,14 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   page.txt, page.hocr, overlay.png.
 - **Confidence semantics:** `Char.Confidence` is the peak
   softmax probability of the winning label at the timestep(s)
-  that emitted the char; `Word.Confidence` is the arithmetic
-  mean of its chars' confidences. It is **not** Tesseract's
-  `x_wconf` statistic — hOCR renders the mean ×100 into
-  `x_wconf` because that is the slot hOCR has, but thresholds
-  tuned on Tesseract output do not transfer.
+  that emitted the char; `Word.RawConfidence` is the mean of
+  its chars' confidences and `Word.Confidence` that mean
+  calibrated to P(word correct) (0.20.0, above). It is
+  **not** Tesseract's `x_wconf` statistic — hOCR renders the
+  calibrated value ×100 into `x_wconf` because that is the
+  slot hOCR has, and thresholds tuned on Tesseract output
+  still do not transfer; calibrated-probability thresholds
+  do.
 - `Detect`/`DetectOrientation` are still stubs (orientation/
   script/language detection not built; honest zero return).
   Skew is not part of Detect: `Read` and `Layout` measure and

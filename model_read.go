@@ -150,7 +150,8 @@ func recognizeWords(m *lstm.Model, img image.Image, cropArea, lineBox image.Rect
 	var cur *Word
 	flush := func() {
 		if cur != nil {
-			cur.Confidence /= float64(len(cur.Chars))
+			cur.RawConfidence = cur.Confidence / float64(len(cur.Chars))
+			cur.Confidence = CalibrateConfidence(cur.RawConfidence)
 			words = append(words, *cur)
 			cur = nil
 		}
@@ -984,7 +985,13 @@ func (o *OCR) readModelPage(img image.Image, opts *Options, area image.Rectangle
 			}
 			alpha, conf := 0, 0.0
 			for _, w := range ln.Words {
-				conf += w.Confidence
+				// Raw: the 0.5 junk threshold was measured
+				// on raw mean peak softmax, pre-calibration.
+				if w.RawConfidence > 0 {
+					conf += w.RawConfidence
+				} else {
+					conf += w.Confidence
+				}
 				for _, r := range w.Text {
 					if unicode.IsLetter(r) {
 						alpha++
