@@ -46,15 +46,27 @@ func main() {
 	scoreFile := flag.String("score", "", "score the hOCR file argument against this expected-text file")
 	inspect := flag.Bool("inspect", false, "inspect a .traineddata model file and print its summary")
 	debugDir := flag.String("debug", "", "write diagnostics/trace/overlay into this directory")
+	models := flag.Bool("models", false, "list installed traineddata models (discovery) and exit")
 	structure := flag.Bool("structure", false, "print structure analysis only (blocks/columns/roles/spot ink, no OCR)")
 	flag.Parse()
-	if err := run(*text, *dpi, *lang, *modelFile, *scoreFile, *inspect, *debugDir, *structure, flag.Args()); err != nil {
+	if err := run(*text, *dpi, *lang, *modelFile, *scoreFile, *inspect, *debugDir, *structure, *models, flag.Args()); err != nil {
 		fmt.Fprintln(os.Stderr, "tompouce:", err)
 		os.Exit(1)
 	}
 }
 
-func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool, debugDir string, structure bool, args []string) error {
+func run(text bool, dpi float64, lang, modelFile, scoreFile string, inspect bool, debugDir string, structure bool, models bool, args []string) error {
+	if models {
+		cat := tompouce.DiscoverModels(nil)
+		for _, m := range cat.Models {
+			fmt.Printf("%-16s %9d  %s  %s\n", m.Code, m.Size, m.Version, m.Path)
+		}
+		for _, w := range cat.Warnings {
+			fmt.Fprintln(os.Stderr, "warning:", w)
+		}
+		fmt.Fprintf(os.Stderr, "searched: %s\n", strings.Join(cat.Searched, ", "))
+		return nil
+	}
 	if inspect {
 		if len(args) != 1 {
 			return fmt.Errorf("-inspect wants one .traineddata file argument")

@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.14.0-evidence"
+const Version = "0.15.0-discovery"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -107,6 +107,16 @@ type OCR struct {
 	// Line.Skew, Warnings); the image is simply read as-is.
 	// Options.NoDeskew opts out per read.
 	NoDeskew bool
+	// ModelDirs are directories searched for installed
+	// traineddata by ForLanguage/DiscoverModels; nil means
+	// DefaultModelDirs (TESSDATA_PREFIX, standard system
+	// locations). Consumer-supplied dirs go here.
+	ModelDirs []string
+	// ModelCode and ModelPath name the installed model
+	// ForLanguage loaded ("eng", "/usr/share/.../eng.traineddata");
+	// empty when TrainingData was supplied directly.
+	ModelCode string
+	ModelPath string
 
 	mu sync.Mutex
 

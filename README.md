@@ -297,6 +297,17 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   `zh-Hans`→`chi_sim`, `he`→`heb`, `eo`→`epo`, …), honest not-ok
   for languages with no model (Tetum, Toki Pona), never a silent
   English fallback. Tesseract codes pass through.
+- **Installed-model discovery (0.15.0)** — `DiscoverModels(dirs)`
+  scans `$TESSDATA_PREFIX`, `~/.local/share/tessdata`,
+  `/usr/share/tessdata`, `/usr/share/tesseract-ocr/*/tessdata`
+  (plus consumer-supplied dirs) for `*.traineddata`, script
+  models included; corrupt files are skipped with warnings.
+  `ForLanguage(tag, dirs)` resolves BCP 47 → own model, else
+  fallback/script model, else `ErrModelNotFound` naming the
+  searched directories — tompouce reads the original
+  traineddata files an installed tesseract would have used,
+  without the binary. No network in the library.
+  `cmd/tompouce -models` lists what is installed.
 - `Info()` — name, version, language, model sha256, model version,
   charset (from the profile, else the parsed model; nil while
   unknown, never faked). Cache keys should include it.
