@@ -19,7 +19,7 @@ import (
 // the same input and model can change: OCR caches should key on
 // Info.Name + Info.Version + Info.Language (+ Info.ModelHash), the
 // way Accolade keys its cache on engine, version and language.
-const Version = "0.18.0-lattice"
+const Version = "0.19.0-prefixprune"
 
 // Sentinel errors. Only errors actually returned live here; model
 // parsing failures will add their own when traineddata parsing lands.
@@ -332,6 +332,15 @@ type Options struct {
 	// Lexicon still layers over whatever is in effect (with
 	// no base dictionary, the lexicon alone is the word list).
 	NoAutoDictionary bool
+	// NoDictionaryPrefixPruning opts this read out of
+	// dictionary prefix pruning: by default, when a dictionary
+	// is in effect, beam hypotheses whose partial word no
+	// dictionary word starts with are scored down while the
+	// word is still building (interim shaping, removed at
+	// word completion where the dictionary bonus counts).
+	// Names and out-of-dictionary words stay readable on
+	// strong image evidence; this opts out entirely.
+	NoDictionaryPrefixPruning bool
 	// NoDeskew opts this read out of skew correction (see
 	// OCR.NoDeskew). Skew is still measured and reported.
 	NoDeskew bool

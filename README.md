@@ -308,6 +308,21 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Dictionary prefix pruning (0.19.0)** — when a dictionary
+  is in effect, beam hypotheses are shaped while a word is
+  still building: +0.5 nats while the partial word is a
+  prefix of some dictionary word (case variants, leading
+  punctuation ignored), −0.5 once none starts with it, 0 for
+  digits/punctuated words. Interim guidance only: shaping is
+  removed at word completion, where the dictionary bonus
+  alone counts, so final scores compare with unshaped runs
+  and out-of-dictionary names stay readable on strong image
+  evidence. `Options.NoDictionaryPrefixPruning` opts out;
+  RTL models keep completion-only bonus (a visual-order
+  partial word is a logical suffix; no suffix index yet).
+  Measured on the degraded set: spot clusters F1
+  0.897→0.906, every other variant and the ratchet
+  (0.971/0.023) identical.
 - **Posterior lattice, opt-in (0.18.0)** — `Options.Lattice: k`
   fills `Line.Lattice` with the top-k posterior arcs per
   timestep (blank arcs carry folded Joined/Broken mass, space
@@ -820,8 +835,8 @@ ratchet floor in the same change:
    Measured above: fixture ratchet identical under beam,
    97/240 hard rendered lines improved over greedy (11
    worse), Ido dictionary and Toki Pona charset demos exact.
-   Limits: dictionary credit lands only at word completion
-   (no prefix pruning against the dictionary yet), char
+   Limits: dictionary credit lands at word completion, with
+   prefix pruning shaping the beam meanwhile (0.19.0), char
    alternatives not computed, `Bias` prefix is scan order
    (visual for RTL models; dictionary words convert to
    logical order).

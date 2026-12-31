@@ -352,3 +352,56 @@ func TestBeamSpecialsFoldIntoBlank(t *testing.T) {
 		t.Errorf("top %q, want empty (Joined mass is blank mass)", hyps[0].Text)
 	}
 }
+
+// WordPrefix shaping prunes during the word, then leaves the
+// final score: a prefix-favoured reading can win the beam,
+// but its final Score carries no shaping (only image mass
+// plus WordBonus), so scores compare with no-prefix runs.
+func TestBeamWordPrefixPruning(t *testing.T) {
+	m := toyModel()
+	probs := [][]float64{
+		row(0, 0.55, 0.45, 0, 0),
+		row(0, 0, 0, 0, 1),
+	}
+	prefix := func(word string) float64 {
+		if word == "b" {
+			return 0.5
+		}
+		if word == "" {
+			return 0
+		}
+		return -0.5
+	}
+	plain, err := m.Beam(probs, BeamOptions{Width: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain[0].Text != "a" {
+		t.Fatalf("plain top %q, want a", plain[0].Text)
+	}
+	shaped, err := m.Beam(probs, BeamOptions{Width: 8, WordPrefix: prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Width 8 keeps both; shaping is interim, so final order
+	// is image mass again: a still first, scores identical to
+	// the plain run per text.
+	plainScore := map[string]float64{}
+	for _, h := range plain {
+		plainScore[h.Text] = h.Score
+	}
+	for _, h := range shaped {
+		if math.Abs(h.Score-plainScore[h.Text]) > 1e-9 {
+			t.Errorf("shaped %q score %v, plain %v: shaping leaked into final", h.Text, h.Score, plainScore[h.Text])
+		}
+	}
+	// Width 1 beam (prune to one prefix per step is greedy
+	// argmax with shaping): b wins the step.
+	one, err := m.Beam(probs, BeamOptions{Width: 1, WordPrefix: prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one[0].Text != "b" {
+		t.Errorf("width1 shaped %q, want b", one[0].Text)
+	}
+}

@@ -60,6 +60,17 @@ type BeamOptions struct {
 	// callers strip, fold case, or reverse RTL words as their
 	// dictionary needs.
 	WordBonus func(word string) float64
+	// WordPrefix, if set, scores a partial word (the scan-order
+	// text since the previous space) while it is still being
+	// built: dictionary prefix pruning. The delta between the
+	// partial word before and after an appended char is added
+	// to the hypothesis score, so a prefix no dictionary word
+	// starts with is pruned against early instead of only
+	// losing WordBonus at completion. The shaping is interim
+	// guidance only: it is removed when the word completes
+	// (space or end of line), where WordBonus alone counts,
+	// so final scores stay comparable with no-prefix runs.
+	WordPrefix func(word string) float64
 }
 
 // Hypothesis is one beam reading of a line, best first from
@@ -248,6 +259,9 @@ func (m *Model) Beam(probs [][]float64, opts BeamOptions) ([]*Hypothesis, error)
 						continue
 					}
 					bonus := h.bonus
+					if opts.WordPrefix != nil {
+						bonus -= opts.WordPrefix(lastWord(h.text))
+					}
 					if opts.WordBonus != nil {
 						bonus += opts.WordBonus(lastWord(h.text))
 					}
@@ -270,8 +284,13 @@ func (m *Model) Beam(probs [][]float64, opts BeamOptions) ([]*Hypothesis, error)
 	for _, h := range hyps {
 		score := h.score()
 		trimmed := strings.TrimSuffix(h.text, " ")
-		if opts.WordBonus != nil && !strings.HasSuffix(h.text, " ") && trimmed != "" {
-			score += opts.WordBonus(lastWord(trimmed))
+		if !strings.HasSuffix(h.text, " ") && trimmed != "" {
+			if opts.WordPrefix != nil {
+				score -= opts.WordPrefix(lastWord(trimmed))
+			}
+			if opts.WordBonus != nil {
+				score += opts.WordBonus(lastWord(trimmed))
+			}
 		}
 		chars := materialise(h.node)
 		if m.RTL {
@@ -329,6 +348,9 @@ func (m *Model) appendChar(merge func(*beamHyp), h *beamHyp, c, t int, p, mass f
 	}
 	text := m.Unichars[id].Text
 	bonus := h.bonus
+	if opts.WordPrefix != nil {
+		bonus += opts.WordPrefix(lastWord(h.text+text)) - opts.WordPrefix(lastWord(h.text))
+	}
 	if opts.Bias != nil {
 		prefix := h.text
 		for _, r := range text {
@@ -435,7 +457,7 @@ func materialise(node *beamNode) []Char {
 // Greedy exactly when no hooks are set. Score accumulates the
 // same composition as Beam.
 func (m *Model) beamGreedy(probs [][]float64, opts BeamOptions, codeToID []int, nullCode int) ([]*Hypothesis, error) {
-	if opts.Allowed == nil && opts.Bias == nil && opts.WordBonus == nil {
+	if opts.Allowed == nil && opts.Bias == nil && opts.WordBonus == nil && opts.WordPrefix == nil {
 		line, err := m.Greedy(probs)
 		if err != nil {
 			return nil, err
@@ -472,8 +494,13 @@ func (m *Model) beamGreedy(probs [][]float64, opts BeamOptions, codeToID []int, 
 				}
 				adj = logP(blankP)
 			case c == nullCode:
-				if opts.WordBonus != nil && text != "" && !strings.HasSuffix(text, " ") {
-					adj += opts.WordBonus(lastWord(text))
+				if text != "" && !strings.HasSuffix(text, " ") {
+					if opts.WordPrefix != nil {
+						adj -= opts.WordPrefix(lastWord(text))
+					}
+					if opts.WordBonus != nil {
+						adj += opts.WordBonus(lastWord(text))
+					}
 				}
 			default:
 				id := codeToID[c]
@@ -486,6 +513,9 @@ func (m *Model) beamGreedy(probs [][]float64, opts BeamOptions, codeToID []int, 
 				}
 				if opts.Allowed != nil && !opts.Allowed(utext) {
 					continue
+				}
+				if opts.WordPrefix != nil && c != prevLabel {
+					adj += opts.WordPrefix(lastWord(text+utext)) - opts.WordPrefix(lastWord(text))
 				}
 				if opts.Bias != nil && c != prevLabel {
 					prefix := text
@@ -537,8 +567,13 @@ func (m *Model) beamGreedy(probs [][]float64, opts BeamOptions, codeToID []int, 
 		text += utext
 		lastCharEnd = t + 1
 	}
-	if opts.WordBonus != nil && text != "" && !strings.HasSuffix(text, " ") {
-		score += opts.WordBonus(lastWord(text))
+	if text != "" && !strings.HasSuffix(text, " ") {
+		if opts.WordPrefix != nil {
+			score -= opts.WordPrefix(lastWord(text))
+		}
+		if opts.WordBonus != nil {
+			score += opts.WordBonus(lastWord(text))
+		}
 	}
 	if m.RTL {
 		chars = visualToLogical(chars)

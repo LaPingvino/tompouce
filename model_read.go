@@ -427,6 +427,14 @@ func (o *OCR) decodePlan(opts *Options, m *lstm.Model, lang string, override *Re
 	}
 	if dict.Len() > 0 {
 		plan.opts.WordBonus = dictionaryBonus(dict, opts, lang, m.RTL)
+		if !m.RTL && (opts == nil || !opts.NoDictionaryPrefixPruning) {
+			// RTL partial words are visual-order suffixes of
+			// the logical word; prefix pruning needs a suffix
+			// index the dictionary does not have yet, so RTL
+			// reads keep completion-only bonus, stated here.
+			plan.opts.WordPrefix = dictionaryPrefix(dict)
+			hooks = append(hooks, "dictionary prefix pruning")
+		}
 	}
 	if width <= 1 {
 		plan.summary = "CTC greedy decode (beam width 1)"
@@ -511,6 +519,53 @@ func dictionaryBonus(dict *Dictionary, opts *Options, lang string, rtl bool) fun
 		// 0.818, junk lines 128 -> 116.
 		return (best-absent)*2 + abbreviationPunctBonus(raw, word)
 	}
+}
+
+// dictionaryPrefix is the WordPrefix shaping hook: +0.5
+// while the partial word is a prefix of some dictionary word
+// (case variants tried, leading punctuation ignored), -0.5
+// once no dictionary word starts with it, 0 for words
+// shaping cannot judge (digits, internal punctuation, empty).
+// Interim only — beam removes it at word completion. The
+// cache is mutex-guarded: line workers share the plan.
+// Magnitude measured on the degraded fixture set: see
+// README 0.19.0.
+func dictionaryPrefix(dict *Dictionary) func(string) float64 {
+	var mu sync.Mutex
+	cache := map[string]float64{}
+	return func(word string) float64 {
+		mu.Lock()
+		defer mu.Unlock()
+		if v, ok := cache[word]; ok {
+			return v
+		}
+		v := prefixScore(dict, word)
+		if len(cache) < 65536 {
+			cache[word] = v
+		}
+		return v
+	}
+}
+
+func prefixScore(dict *Dictionary, word string) float64 {
+	core := strings.TrimLeft(word, ".,;:!?()[]{}\"'«»“”‘’—–-")
+	if core == "" {
+		return 0
+	}
+	for _, r := range core {
+		if unicode.IsDigit(r) {
+			return 0 // numbers are not dictionary prefixes
+		}
+		if !unicode.IsLetter(r) && r != '\'' && r != '-' {
+			return 0 // punctuated already; completion bonus judges
+		}
+	}
+	for _, variant := range []string{core, strings.ToLower(core), upperFirst(core)} {
+		if dict.HasPrefix(variant) {
+			return 0.5
+		}
+	}
+	return -0.5
 }
 
 func upperFirst(s string) string {
