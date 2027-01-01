@@ -309,6 +309,20 @@ hOCR and text are renderings of it, so the surfaces cannot drift.
   traineddata files an installed tesseract would have used,
   without the binary. No network in the library.
   `cmd/tompouce -models` lists what is installed.
+- **Frequency priors + dot leaders (0.24.0)** — a model
+  DAWG carries no frequencies, so rare dictionary words
+  ("hus", "tt") tied with the closed-class words broken
+  glyphs came from ("his", "it") and image evidence alone
+  decided, systematically wrong on degraded print. The
+  auto-dictionary now layers a small authored rank list of
+  common words per model code (eng first; function words
+  are a closed class, not a corpus extract) as weights:
+  top word ~3x a rare word, rank 250 ~1.3x. Fixture
+  identical, ratchet F1 0.971/CER 0.023 held; a private
+  degraded-book sample improved in aggregate (function-
+  word confusions down, no regressions in counts).
+  Dot-leader tokens (contents furniture) are suppressed
+  and counted in `Warnings`; title and page number stay.
 - **tessdata_best retry (0.23.0)** — best models ship in
   training state with plain float64 matrices and a bigger
   network (eng: Lfys64/Lfx512, 15.4MB vs fast Lfys48/Lfx192,

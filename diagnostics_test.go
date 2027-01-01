@@ -182,7 +182,7 @@ func TestDiagnosticsRejectedInk(t *testing.T) {
 	}
 	// The speck may die as spot removal instead of a band;
 	// either way it is counted somewhere, never silent.
-	if !reasons["speck-band"] && page.Diagnostics.Ink.SpotPixels == 0 && page.Diagnostics.Ink.SpecksRemoved == 0 {
+	if !reasons["speck-band"] && !reasons["spot-segment"] && page.Diagnostics.Ink.SpotPixels == 0 && page.Diagnostics.Ink.SpecksRemoved == 0 {
 		t.Errorf("speck vanished silently: rejected %+v ink %+v", page.Diagnostics.Layout.Rejected, page.Diagnostics.Ink)
 	}
 }

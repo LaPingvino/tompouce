@@ -75,7 +75,14 @@ func (o *OCR) autoDictionary() (*Dictionary, string) {
 	if f, err := traineddata.Parse(o.TrainingData); err == nil &&
 		(f.Has(traineddata.LSTMSystemDawg) || f.Has(traineddata.SystemDawg)) {
 		if d, err := ModelDictionary(o.TrainingData); err == nil && d.Len() > 0 {
-			dict = d
+			// Uniform DAWG + authored frequency priors for
+			// the model code (frequency.go): closed-class
+			// words must outrank rare dictionary ties.
+			code := ""
+			if parts := strings.Split(f.VersionString(), ":"); len(parts) >= 2 {
+				code = parts[1]
+			}
+			dict = applyFrequencyPriors(d, code)
 		} else if err != nil {
 			note = "model dictionary present but unreadable, decoding without it: " + err.Error()
 		}
@@ -1057,7 +1064,7 @@ func (o *OCR) readModelPageOnce(img image.Image, opts *Options, area image.Recta
 	// counted in Warnings, never silently; scene numbers
 	// and short real lines read at high confidence and
 	// stay. Empty recognitions (no words, no error) go too.
-	suppressed, skippedLines := 0, 0
+	suppressed, skippedLines, leaderTokens := 0, 0, 0
 	var keptIdx []int
 	{
 		var kf []layoutLine
@@ -1067,6 +1074,22 @@ func (o *OCR) readModelPageOnce(img image.Image, opts *Options, area image.Recta
 				skippedLines++
 				lineDiags[i].Suppressed = true
 				continue
+			}
+			// Dot-leader tokens (contents pages: title ....
+			// page) are furniture ink, not words: drop
+			// leader-only tokens, keep title and number.
+			// Counted in Warnings, never silent.
+			{
+				kept := ln.Words[:0]
+				for _, w := range ln.Words {
+					if isLeaderToken(w.Text) {
+						leaderTokens++
+						continue
+					}
+					kept = append(kept, w)
+				}
+				ln.Words = kept
+				lines[i] = ln
 			}
 			alpha, conf := 0, 0.0
 			for _, w := range ln.Words {
@@ -1114,6 +1137,9 @@ func (o *OCR) readModelPageOnce(img image.Image, opts *Options, area image.Recta
 	}
 	if suppressed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d junk line(s) suppressed (empty, or <=2 letters at mean confidence <0.5)", suppressed))
+	}
+	if leaderTokens > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d dot-leader token(s) suppressed (contents furniture, not words)", leaderTokens))
 	}
 	if failed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d line segment(s) could not be recognised and carry no words", failed))
@@ -1183,4 +1209,22 @@ func abbreviationPunctBonus(raw, trimmed string) float64 {
 		return -0.75
 	}
 	return 0
+}
+
+// isLeaderToken reports a dot-leader token: at least three
+// leader glyphs (dots, middle dots, underscores, dashes in
+// leader runs) and nothing else. A single ellipsis or a
+// dash in dialogue is punctuation and stays; a run is
+// contents-page furniture.
+func isLeaderToken(s string) bool {
+	n := 0
+	for _, r := range s {
+		switch r {
+		case '.', '·', '…', '_', '-', '—', '–':
+			n++
+		default:
+			return false
+		}
+	}
+	return n >= 3
 }
